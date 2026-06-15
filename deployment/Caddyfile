@@ -1,0 +1,3 @@
+mcp.dataland.com {
+	reverse_proxy dataland-mcp:8001
+}

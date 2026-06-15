@@ -1,28 +1,64 @@
 """This module contains the Dataland MCP server and its defined tools."""
 
-from typing import Optional, Dict, Union
+from typing import Optional
 
 from fastmcp import FastMCP
+from fastmcp.server.auth import OAuthProxy
+from fastmcp.server.dependencies import get_access_token
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from dataland_client import DatalandClient
+from dataland_client import DatalandClient, build_client_from_token
 from server_utils import DatalandMCPUtils
-from dataland_backend.models.sfdr_data import SfdrData
-from dataland_backend.models.eutaxonomy_financials_data import EutaxonomyFinancialsData
-from dataland_backend.models.eutaxonomy_non_financials_data import EutaxonomyNonFinancialsData
-from dataland_backend.models.nuclear_and_gas_data import NuclearAndGasData
 from dataland_backend.models.data_type_enum import DataTypeEnum
+
+
+# Server-level guidance surfaced to clients via the MCP `initialize` handshake. This carries the
+# data-fidelity rules that used to live in the LibreChat system prompt; presentation preferences
+# (tone, formatting, summaries) are intentionally left to the connecting client.
+SERVER_INSTRUCTIONS = """\
+This server provides access to ESG sustainability reports published on Dataland \
+(the SFDR and EU Taxonomy frameworks).
+
+When answering ESG data questions:
+- Use ONLY data fetched through these tools. Do not rely on outside sources or prior knowledge for \
+reported figures, and present values exactly as reported.
+- Use `Company_Available_Reports` first to discover which frameworks and reporting periods exist for \
+a company. If the user does not specify a reporting period, use the most recent one available.
+- Every report result includes a `data_url`. Always cite it as the source, formatted as a markdown \
+link: [<Company> <Report type> <Reporting period> Dataland](<data_url>).
+- If no data is found, state that and explain why (e.g. the company was not found, or no report \
+exists for the requested period) instead of guessing."""
 
 
 class DatalandMCPServer:
 
-    def __init__(self, client: DatalandClient):
-        self.client: DatalandClient = client
-        self.app = FastMCP("DatalandMCP")
-        self.utils: DatalandMCPUtils = DatalandMCPUtils(self.client)
+    def __init__(self, auth: Optional[OAuthProxy] = None, fallback_client: Optional[DatalandClient] = None):
+        """Create the Dataland MCP server.
+
+        Args:
+            auth: OAuth provider used to authenticate connectors (hosted mode). When set, every
+                tool call builds its Dataland client from the caller's Keycloak access token.
+            fallback_client: Optional shared client used when no per-request token is available
+                (local stdio/dev mode authenticated with a static DATALAND_API_KEY).
+        """
+        self.app = FastMCP("DatalandMCP", auth=auth, instructions=SERVER_INSTRUCTIONS)
+        self._fallback_client: Optional[DatalandClient] = fallback_client
         self._register_tools()
         self._register_custom_routes()
+
+    def _utils_for_request(self) -> DatalandMCPUtils:
+        """Build a DatalandMCPUtils scoped to the caller of the current request.
+
+        Uses the caller's Keycloak access token when authenticated; otherwise falls back to the
+        shared client (local stdio/dev mode). Forwarding the user token gives per-user authorization.
+        """
+        access_token = get_access_token()
+        if access_token is not None:
+            return DatalandMCPUtils(build_client_from_token(access_token.token))
+        if self._fallback_client is not None:
+            return DatalandMCPUtils(self._fallback_client)
+        raise RuntimeError("No access token available for this request and no fallback client is configured.")
 
     def run(self, transport: str = "stdio", host: Optional[str] = "0.0.0.0", port: Optional[int] = 8001) -> None:
         """
@@ -62,7 +98,7 @@ class DatalandMCPServer:
         otherwise an Exception string.
         """
         try:
-            available_reports = self.utils.get_available_company_reports(company_name=company_name)
+            available_reports = self._utils_for_request().get_available_company_reports(company_name=company_name)
         except Exception as exc:
             return str(exc)
         else:
@@ -80,7 +116,7 @@ class DatalandMCPServer:
         :return: The SFDR data for the given company name and reporting period if found, otherwise an Exception string.
         """
         try:
-            sfdr_data = self.utils.get_report_data(
+            sfdr_data = self._utils_for_request().get_report_data(
                 company_name=company_name,
                 reporting_period=reporting_period,
                 data_type=DataTypeEnum.SFDR
@@ -103,7 +139,7 @@ class DatalandMCPServer:
         otherwise an Exception string.
         """
         try:
-            tax_fin_data = self.utils.get_report_data(
+            tax_fin_data = self._utils_for_request().get_report_data(
                 company_name=company_name,
                 reporting_period=reporting_period,
                 data_type=DataTypeEnum.EUTAXONOMY_MINUS_FINANCIALS
@@ -126,7 +162,7 @@ class DatalandMCPServer:
         otherwise an Exception string.
         """
         try:
-            tax_nf_data = self.utils.get_report_data(
+            tax_nf_data = self._utils_for_request().get_report_data(
                 company_name=company_name,
                 reporting_period=reporting_period,
                 data_type=DataTypeEnum.EUTAXONOMY_MINUS_NON_MINUS_FINANCIALS
@@ -149,7 +185,7 @@ class DatalandMCPServer:
         otherwise an Exception string.
         """
         try:
-            tax_nuclear_gas_data = self.utils.get_report_data(
+            tax_nuclear_gas_data = self._utils_for_request().get_report_data(
                 company_name=company_name,
                 reporting_period=reporting_period,
                 data_type=DataTypeEnum.NUCLEAR_MINUS_AND_MINUS_GAS

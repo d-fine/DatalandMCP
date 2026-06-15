@@ -193,3 +193,17 @@ CLONE_INSTANCE = DatalandInstance("https://clone.dataland.com", "DATALAND_API_KE
 TEST_INSTANCE = DatalandInstance("https://test.dataland.com", "DATALAND_TEST_API_KEY")
 DEV2_INSTANCE = DatalandInstance("https://dev2.dataland.com", "DATALAND_DEV2_API_KEY")
 DEV3_INSTANCE = DatalandInstance("https://dev3.dataland.com", "DATALAND_DEV3_API_KEY")
+
+
+def build_client_from_token(token: str, instance: DatalandInstance = PRODUCTION_INSTANCE) -> DatalandClient:
+    """Build a DatalandClient authenticated with a runtime user token.
+
+    The token is passed straight through as the Bearer ``access_token`` to every generated
+    client, exactly like the static API key. This is the per-user entry point: each MCP request
+    builds its own client from the caller's Keycloak access token.
+
+    Args:
+        token: The user's Keycloak access token (or a static API key) to authenticate with.
+        instance: The Dataland environment to target. Defaults to the production instance.
+    """
+    return DatalandClient(dataland_url=instance.base_url, api_key=token)
