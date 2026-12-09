@@ -18,11 +18,21 @@ from server import DatalandMCPServer
 
 REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
 EXPECTED_TOOLS = {
+    # reports
     "Company_Available_Reports",
     "SFDR_Report",
     "EU_Taxonomy_Financial_Report",
     "EU_Taxonomy_Non_Financial_Report",
     "EU_Taxonomy_Nuclear_Gas_Report",
+    "LKSG_Report",
+    "PCAF_Report",
+    # lookups
+    "Search_Companies",
+    "Get_Datapoint",
+    "List_My_Portfolios",
+    "Get_Portfolio_Companies",
+    "My_Data_Requests",
+    "Dataset_QA_Status",
 }
 
 
@@ -45,7 +55,9 @@ def test_client_is_built_from_the_given_token():
 def test_every_generated_client_authenticates_with_the_token_as_bearer_token():
     client = DatalandClient("https://dataland.com", "user-token")
 
-    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration:
+    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration, patch.object(
+        dataland_client.dataland_backend, "ApiClient"
+    ):
         _ = client.backend_client
 
     configuration.assert_called_once_with(access_token="user-token", host="https://dataland.com/api")

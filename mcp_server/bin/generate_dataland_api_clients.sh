@@ -59,3 +59,17 @@ openapi_generator generate \
     --additional-properties=packageName=dataland_users \
     --type-mappings=date=str \
     -o './clients/users'
+
+# Dataland Data Sourcing Service (data requests). OPTIONAL: if this Dataland environment does not (yet) serve the
+# data sourcing API, the server still starts and only the data request tool reports that it is unavailable.
+# It is not part of pyproject.toml / pdm.lock; entrypoint.sh puts it on the PYTHONPATH when it was generated.
+rm -rf ./clients/data-sourcing
+if ! openapi_generator generate \
+    -i https://dataland.com/data-sourcing/v3/api-docs/public \
+    -g python \
+    --additional-properties=packageName=dataland_data_sourcing \
+    --type-mappings=date=str \
+    -o './clients/data-sourcing'; then
+  echo "WARNING: could not generate the data sourcing client; the data request tool will be unavailable."
+  rm -rf ./clients/data-sourcing
+fi

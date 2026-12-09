@@ -14,6 +14,11 @@ import dataland_documents
 import dataland_qa
 import dataland_users
 
+try:  # optional, see bin/generate_dataland_api_clients.sh
+    import dataland_data_sourcing
+except ImportError:  # pragma: no cover - depends on the Dataland environment the clients were generated from
+    dataland_data_sourcing = None
+
 _global_client: DatalandClient | None = None
 
 
@@ -96,6 +101,16 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_backend.SfdrDataControllerApi(self.backend_client)
 
     @property
+    def lksg_api(self) -> dataland_backend.LksgDataControllerApi:
+        """Function to run the lksg-data-controller API."""
+        return dataland_backend.LksgDataControllerApi(self.backend_client)
+
+    @property
+    def pcaf_api(self) -> dataland_backend.PcafDataControllerApi:
+        """Function to run the pcaf-data-controller API."""
+        return dataland_backend.PcafDataControllerApi(self.backend_client)
+
+    @property
     def eu_taxonomy_nf_api(self) -> dataland_backend.EutaxonomyNonFinancialsDataControllerApi:
         """Function to run the eu-taxonomy-non-financials-data-controller API."""
         return dataland_backend.EutaxonomyNonFinancialsDataControllerApi(self.backend_client)
@@ -130,6 +145,16 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_community.ApiClient(config)
 
     @property
+    def data_sourcing_client(self) -> "dataland_data_sourcing.ApiClient":
+        """Retrieves the client for accessing the data sourcing API (data requests)."""
+        if dataland_data_sourcing is None:
+            raise RuntimeError("The data request API is not available on this Dataland environment.")
+        config = dataland_data_sourcing.Configuration(
+            access_token=self.api_key, host=urljoin(self.dataland_url, "data-sourcing")
+        )
+        return dataland_data_sourcing.ApiClient(config)
+
+    @property
     def users_client(self) -> dataland_users.ApiClient:
         """Retrieves the client for accessing the users API."""
         config = dataland_users.Configuration(access_token=self.api_key, host=urljoin(self.dataland_url, "users"))
@@ -161,9 +186,10 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_qa.EutaxonomyFinancialsDataQaReportControllerApi(self.qa_client)
 
     @property
-    def request_api(self) -> dataland_community.RequestControllerApi:
-        """Function to run the request controller API."""
-        return dataland_community.RequestControllerApi(self.community_client)
+    def request_api(self) -> "dataland_data_sourcing.EnhancedRequestControllerApi":
+        """Function to run the enhanced request controller API (data requests of the calling user)."""
+        api_client = self.data_sourcing_client  # raises a readable error if the client was not generated
+        return dataland_data_sourcing.EnhancedRequestControllerApi(api_client)
 
     @property
     def portfolio_api(self) -> dataland_users.PortfolioControllerApi:
