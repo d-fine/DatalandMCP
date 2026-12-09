@@ -5,7 +5,13 @@ set -e
 echo "Generating Dataland API clients..."
 ./bin/generate_dataland_api_clients.sh
 echo "Installing dependencies..."
-pdm install --prod
+# Install exactly the locked versions; never re-resolve at start
+pdm install --prod --frozen-lockfile
+
+# Optional client that is not part of the lockfile (see bin/generate_dataland_api_clients.sh)
+if [ -d /app/clients/data-sourcing/dataland_data_sourcing ]; then
+  export PYTHONPATH="$PYTHONPATH:/app/clients/data-sourcing"
+fi
 
 echo "Starting up DatalandMCP..."
 source .venv/bin/activate

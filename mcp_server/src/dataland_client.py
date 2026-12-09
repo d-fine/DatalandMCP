@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import warnings
+from typing import Optional
 from urllib.parse import urljoin
 
 import dataland_backend
@@ -12,6 +13,11 @@ import dataland_community
 import dataland_documents
 import dataland_qa
 import dataland_users
+
+try:  # optional, see bin/generate_dataland_api_clients.sh
+    import dataland_data_sourcing
+except ImportError:  # pragma: no cover - depends on the Dataland environment the clients were generated from
+    dataland_data_sourcing = None
 
 _global_client: DatalandClient | None = None
 
@@ -95,6 +101,16 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_backend.SfdrDataControllerApi(self.backend_client)
 
     @property
+    def lksg_api(self) -> dataland_backend.LksgDataControllerApi:
+        """Function to run the lksg-data-controller API."""
+        return dataland_backend.LksgDataControllerApi(self.backend_client)
+
+    @property
+    def pcaf_api(self) -> dataland_backend.PcafDataControllerApi:
+        """Function to run the pcaf-data-controller API."""
+        return dataland_backend.PcafDataControllerApi(self.backend_client)
+
+    @property
     def eu_taxonomy_nf_api(self) -> dataland_backend.EutaxonomyNonFinancialsDataControllerApi:
         """Function to run the eu-taxonomy-non-financials-data-controller API."""
         return dataland_backend.EutaxonomyNonFinancialsDataControllerApi(self.backend_client)
@@ -129,6 +145,16 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_community.ApiClient(config)
 
     @property
+    def data_sourcing_client(self) -> "dataland_data_sourcing.ApiClient":
+        """Retrieves the client for accessing the data sourcing API (data requests)."""
+        if dataland_data_sourcing is None:
+            raise RuntimeError("The data request API is not available on this Dataland environment.")
+        config = dataland_data_sourcing.Configuration(
+            access_token=self.api_key, host=urljoin(self.dataland_url, "data-sourcing")
+        )
+        return dataland_data_sourcing.ApiClient(config)
+
+    @property
     def users_client(self) -> dataland_users.ApiClient:
         """Retrieves the client for accessing the users API."""
         config = dataland_users.Configuration(access_token=self.api_key, host=urljoin(self.dataland_url, "users"))
@@ -160,9 +186,10 @@ class DatalandClient:  # noqa: PLR0904
         return dataland_qa.EutaxonomyFinancialsDataQaReportControllerApi(self.qa_client)
 
     @property
-    def request_api(self) -> dataland_community.RequestControllerApi:
-        """Function to run the request controller API."""
-        return dataland_community.RequestControllerApi(self.community_client)
+    def request_api(self) -> "dataland_data_sourcing.EnhancedRequestControllerApi":
+        """Function to run the enhanced request controller API (data requests of the calling user)."""
+        api_client = self.data_sourcing_client  # raises a readable error if the client was not generated
+        return dataland_data_sourcing.EnhancedRequestControllerApi(api_client)
 
     @property
     def portfolio_api(self) -> dataland_users.PortfolioControllerApi:
@@ -188,14 +215,27 @@ class DatalandInstance:
         return DatalandClient(dataland_url=self.base_url, api_key=os.getenv(self.api_key_env, None))
 
 
-PRODUCTION_INSTANCE = DatalandInstance("https://dataland.com", "DATALAND_API_KEY")
+DEFAULT_DATALAND_BASE_URL = "https://dataland.com"
+
+
+def get_dataland_base_url() -> str:
+    """Base URL of the Dataland environment the server talks to.
+
+    Read from DATALAND_BASE_URL (e.g. https://clone.dataland.com to run against the clone server) and
+    defaults to production. It must be the environment whose Keycloak issues the tokens the server accepts
+    (KEYCLOAK_BASE_URL), otherwise the backend rejects the forwarded user tokens.
+    """
+    return (os.getenv("DATALAND_BASE_URL") or DEFAULT_DATALAND_BASE_URL).rstrip("/")
+
+
+PRODUCTION_INSTANCE = DatalandInstance(DEFAULT_DATALAND_BASE_URL, "DATALAND_API_KEY")
 CLONE_INSTANCE = DatalandInstance("https://clone.dataland.com", "DATALAND_API_KEY")
 TEST_INSTANCE = DatalandInstance("https://test.dataland.com", "DATALAND_TEST_API_KEY")
 DEV2_INSTANCE = DatalandInstance("https://dev2.dataland.com", "DATALAND_DEV2_API_KEY")
 DEV3_INSTANCE = DatalandInstance("https://dev3.dataland.com", "DATALAND_DEV3_API_KEY")
 
 
-def build_client_from_token(token: str, instance: DatalandInstance = PRODUCTION_INSTANCE) -> DatalandClient:
+def build_client_from_token(token: str, instance: Optional[DatalandInstance] = None) -> DatalandClient:
     """Build a DatalandClient authenticated with a runtime user token.
 
     The token is passed straight through as the Bearer ``access_token`` to every generated
@@ -204,6 +244,8 @@ def build_client_from_token(token: str, instance: DatalandInstance = PRODUCTION_
 
     Args:
         token: The user's Keycloak access token (or a static API key) to authenticate with.
-        instance: The Dataland environment to target. Defaults to the production instance.
+        instance: The Dataland environment to target. Defaults to the one configured via DATALAND_BASE_URL
+            (production if unset).
     """
-    return DatalandClient(dataland_url=instance.base_url, api_key=token)
+    base_url = instance.base_url if instance is not None else get_dataland_base_url()
+    return DatalandClient(dataland_url=base_url, api_key=token)

@@ -19,7 +19,9 @@ RUN apk add --no-cache \
 RUN python3 -m pip install --break-system-packages pdm
 
 # Copy project files
-COPY pyproject.toml /app/
+# The lockfile is required: without it pdm resolves the newest dependency versions at container start, which
+# breaks the server (e.g. pydantic >= 2.12 is incompatible with the pinned mcp/fastmcp versions)
+COPY pyproject.toml pdm.lock /app/
 COPY README.md /app/
 COPY bin/ /app/bin/
 COPY src/ /app/src/

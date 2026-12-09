@@ -43,7 +43,7 @@ The first time a client connects, it performs the OAuth handshake automatically:
 1. In Claude.ai, go to **Settings → Connectors → Add custom connector**.
 2. Enter the URL `https://mcp.dataland.com/mcp` and save.
 3. Click **Connect** on the new connector and complete the Dataland/Keycloak login when prompted.
-4. The five Dataland tools (see below) become available in your chats.
+4. The Dataland tools (see below) become available in your chats.
 
 ### Add the connector in ChatGPT
 
@@ -53,6 +53,11 @@ The first time a client connects, it performs the OAuth handshake automatically:
 
 ### Available tools
 
+All tools run under **your own Dataland account**: what you get depends on your permissions, and portfolios
+and data requests are always your own.
+
+**Reports** (company name + reporting period)
+
 | Tool | Description |
 |:-----|:------------|
 | `Company_Available_Reports` | Lists the available frameworks and reporting periods for a company. |
@@ -60,6 +65,25 @@ The first time a client connects, it performs the OAuth handshake automatically:
 | `EU_Taxonomy_Financial_Report` | Retrieves EU Taxonomy data for a financial company. |
 | `EU_Taxonomy_Non_Financial_Report` | Retrieves EU Taxonomy data for a non-financial company. |
 | `EU_Taxonomy_Nuclear_Gas_Report` | Retrieves EU Nuclear & Gas Taxonomy data for a company. |
+| `LKSG_Report` | Retrieves LkSG (Supply Chain Due Diligence Act) data for a company and reporting period. |
+| `PCAF_Report` | Retrieves PCAF (financed emissions) data for a company and reporting period. |
+
+**Lookups**
+
+| Tool | Description |
+|:-----|:------------|
+| `Search_Companies` | Finds companies by name or identifier (LEI, ISIN) and returns **all** matches. Optional filters: country, sector, framework, limit (max. 50). |
+| `Get_Datapoint` | Retrieves one KPI instead of a whole report. Without `data_point_type` it lists the available types. Only for datasets stored as individual data points. |
+| `List_My_Portfolios` | Lists your portfolios and the ones shared with you. |
+| `Get_Portfolio_Companies` | Lists the companies of a portfolio (by name or id) with the frameworks and reporting periods available for each. |
+| `My_Data_Requests` | Lists the data requests you made, newest change first. Optional state filter (e.g. `Open`). |
+| `Dataset_QA_Status` | Shows the datasets of a company visible to you with their QA status (Pending / Accepted / Rejected). The report tools only return accepted data. |
+
+Example prompts: *"Which portfolios do I have, and which of the companies in 'Energy' have SFDR data for 2024?"*,
+*"Show me the Scope 1 emissions of BASF SE for 2024"*, *"Are there any of my data requests still open?"*
+
+`My_Data_Requests` needs the data sourcing API of the Dataland environment. If it is not available there (the client is
+generated at container start and is optional), only that tool reports it as unavailable; all other tools keep working.
 
 ## Operations
 
@@ -98,7 +122,7 @@ GitHub **secrets**: `OTC_SSH_PRIVATE_KEY`, `OTC_HOST`, `OTC_USER`, `KEYCLOAK_BAS
 `MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `GRAFANA_PASSWORD`.
 GitHub **variables**: `OTC_HOST_KEYS` (the server's SSH host keys, i.e. the output of
 `ssh-keyscan <host>`, compared against the fingerprints shown in the OTC console), `GRAFANA_ADMIN`,
-`LETSENCRYPT_EMAIL`.
+`LETSENCRYPT_EMAIL`, and optionally `DATALAND_BASE_URL` (default `https://dataland.com`).
 
 Secrets only live in GitHub secrets and in the server's `.env` (mode 600). They are passed to the scripts as
 environment variables, never as command line arguments, and are never echoed.
@@ -138,6 +162,13 @@ Alerting (Slack) is intentionally not part of this stack yet.
 
 Loki throttles writes once the disk of the VM is more than 90 % full (WAL disk guard). Keep an eye on the disk usage
 of the VM; logs are silently not ingested above that.
+
+### Pointing the server at another Dataland environment
+
+By default the server calls `https://dataland.com`. To run it against e.g. the clone server, set **both**
+`KEYCLOAK_BASE_URL=https://clone.dataland.com/keycloak` (secret) and `DATALAND_BASE_URL=https://clone.dataland.com`
+(variable). They must belong to the same environment: the backend only accepts tokens of its own Keycloak, and the
+Keycloak client `dataland-mcp` of that environment needs `<MCP_PUBLIC_BASE_URL>/auth/callback` as redirect URI.
 
 ### Known limitations
 

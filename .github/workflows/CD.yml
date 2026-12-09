@@ -60,6 +60,8 @@ jobs:
           MCP_OAUTH_CLIENT_ID: ${{ secrets.MCP_OAUTH_CLIENT_ID }}
           MCP_OAUTH_CLIENT_SECRET: ${{ secrets.MCP_OAUTH_CLIENT_SECRET }}
           MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+          # Optional GitHub variable; empty means production (https://dataland.com)
+          DATALAND_BASE_URL: ${{ vars.DATALAND_BASE_URL }}
           GRAFANA_ADMIN: ${{ vars.GRAFANA_ADMIN }}
           GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
           LETSENCRYPT_EMAIL: ${{ vars.LETSENCRYPT_EMAIL }}

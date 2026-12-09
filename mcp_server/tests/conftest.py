@@ -5,6 +5,7 @@ Dataland, so they are usually not installed where the unit tests run (e.g. in CI
 are replaced by mocks; if they are installed (local dev environment) the real ones are used.
 """
 
+import enum
 import importlib
 import os
 import sys
@@ -29,11 +30,38 @@ _GENERATED_MODULES = [
     "dataland_users",
 ]
 
+
+
+class _DataTypeEnum(str, enum.Enum):
+    """Stand-in with the same members as the generated dataland_backend DataTypeEnum."""
+
+    SFDR = "sfdr"
+    EUTAXONOMY_MINUS_FINANCIALS = "eutaxonomy-financials"
+    EUTAXONOMY_MINUS_NON_MINUS_FINANCIALS = "eutaxonomy-non-financials"
+    NUCLEAR_MINUS_AND_MINUS_GAS = "nuclear-and-gas"
+    LKSG = "lksg"
+    PCAF = "pcaf"
+
+
+class _QaStatus(str, enum.Enum):
+    """Stand-in with the same members as the generated dataland_backend QaStatus."""
+
+    PENDING = "Pending"
+    ACCEPTED = "Accepted"
+    REJECTED = "Rejected"
+
+
+#: True when the real generated clients are installed (local dev environment); then they are used by all tests
+USING_REAL_CLIENTS = True
 try:
     importlib.import_module("dataland_backend")
 except ImportError:
+    USING_REAL_CLIENTS = False
     for module_name in _GENERATED_MODULES:
         sys.modules[module_name] = MagicMock(name=module_name)
+    # Enums must be real enums, otherwise nothing that iterates or compares them can be tested
+    sys.modules["dataland_backend.models.data_type_enum"].DataTypeEnum = _DataTypeEnum
+    sys.modules["dataland_backend.models.qa_status"].QaStatus = _QaStatus
 
 KEYCLOAK_ENV = {
     "KEYCLOAK_BASE_URL": "https://dataland.example/keycloak",

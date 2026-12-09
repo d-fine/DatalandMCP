@@ -18,11 +18,21 @@ from server import DatalandMCPServer
 
 REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
 EXPECTED_TOOLS = {
+    # reports
     "Company_Available_Reports",
     "SFDR_Report",
     "EU_Taxonomy_Financial_Report",
     "EU_Taxonomy_Non_Financial_Report",
     "EU_Taxonomy_Nuclear_Gas_Report",
+    "LKSG_Report",
+    "PCAF_Report",
+    # lookups
+    "Search_Companies",
+    "Get_Datapoint",
+    "List_My_Portfolios",
+    "Get_Portfolio_Companies",
+    "My_Data_Requests",
+    "Dataset_QA_Status",
 }
 
 
@@ -45,7 +55,9 @@ def test_client_is_built_from_the_given_token():
 def test_every_generated_client_authenticates_with_the_token_as_bearer_token():
     client = DatalandClient("https://dataland.com", "user-token")
 
-    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration:
+    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration, patch.object(
+        dataland_client.dataland_backend, "ApiClient"
+    ):
         _ = client.backend_client
 
     configuration.assert_called_once_with(access_token="user-token", host="https://dataland.com/api")
@@ -269,3 +281,38 @@ def test_tool_call_reaches_the_backend_with_the_token_of_the_caller(hosted_app):
         _call_tool_as(hosted_app, bob, "Company_Available_Reports", {"company_name": "BASF SE"})
 
     assert tokens_seen_by_the_backend == [alice, bob]
+
+
+# --- target Dataland environment -------------------------------------------------------------------------------------
+
+
+def test_backend_defaults_to_production(monkeypatch):
+    monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+def test_backend_can_be_pointed_at_another_environment(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
+
+    client = build_client_from_token("user-token")
+
+    assert client.dataland_url == "https://clone.dataland.com"
+    assert client.api_key == "user-token"
+
+
+def test_empty_base_url_means_production(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "")
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+def test_source_links_point_to_the_configured_environment(monkeypatch):
+    from dataland_backend.models.data_type_enum import DataTypeEnum
+    from server_utils import DatalandMCPUtils
+
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com")
+
+    url = DatalandMCPUtils.construct_data_url("abc", "2024", DataTypeEnum.SFDR)
+
+    assert url.startswith("https://clone.dataland.com/companies/abc/")
