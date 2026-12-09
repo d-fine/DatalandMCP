@@ -3,7 +3,8 @@
 # secret and is therefore masked by GitHub anyway, the checks only print what they check and whether it passed.
 #
 # Required environment variables: MCP_PUBLIC_BASE_URL, OTC_HOST, OTC_USER
-# Optional: WAIT_SECONDS (default 900; the MCP container generates its API clients on every start)
+# Optional: WAIT_SECONDS (total time for ALL checks together, default 900; the MCP container generates its API
+#           clients on every start)
 set -uo pipefail
 set +x
 
@@ -15,14 +16,42 @@ failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
+# One shared deadline for all checks: if the deployment is broken the script fails after WAIT_SECONDS in total,
+# not after WAIT_SECONDS per check.
+deadline=$((SECONDS + wait_seconds))
+
 wait_for() { # description, command...
   local description="$1"; shift
-  local deadline=$((SECONDS + wait_seconds))
   until "$@" > /dev/null 2>&1; do
     if (( SECONDS >= deadline )); then fail "$description"; return 1; fi
     sleep 10
   done
   pass "$description"
+}
+
+# Printed when checks failed. Contains no secrets: only container states, the tail of the proxy / MCP logs
+# (access logs never contain tokens or query strings) and the TLS certificate the public URL presents.
+print_diagnostics() {
+  local host="${base_url#*://}"
+  echo
+  echo "================ DIAGNOSTICS ================"
+  echo "--- TLS certificate presented by the public URL"
+  echo | timeout 15 openssl s_client -connect "${host}:443" -servername "$host" 2>/dev/null \
+    | openssl x509 -noout -subject -issuer -dates 2>&1 | sed 's/^/    /' || echo "    (no TLS connection)"
+  echo "--- GET /health (verbose, TLS verified)"
+  curl -sS -v --max-time 15 -o /dev/null "$base_url/health" 2>&1 | grep -E '^(\*|<) ' | head -25 | sed 's/^/    /'
+  echo "--- http://<host>/ on port 80"
+  curl -sS --max-time 15 -o /dev/null -w '    status %{http_code}, redirect %{redirect_url}\n' "http://${host}/health" 2>&1
+  echo "--- containers on the VM"
+  remote "sudo docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'" 2>&1 | sed 's/^/    /'
+  echo "--- what listens on 80/443 on the VM"
+  remote "sudo ss -ltnp | grep -E ':(80|443)\b'" 2>&1 | sed 's/^/    /'
+  local name
+  for name in proxy dataland-mcp; do
+    echo "--- last 40 log lines of $name"
+    remote "sudo docker logs --tail 40 $name 2>&1" 2>&1 | sed 's/^/    /'
+  done
+  echo "============================================="
 }
 
 # Capture the output first and grep afterwards: "cmd | grep -q" under pipefail fails spuriously with SIGPIPE.
@@ -74,6 +103,7 @@ wait_for "loki received the logs of the MCP server" loki_has_logs_of dataland-mc
 
 if (( failures > 0 )); then
   echo "$failures check(s) failed."
+  print_diagnostics
   exit 1
 fi
 echo "All checks passed."
