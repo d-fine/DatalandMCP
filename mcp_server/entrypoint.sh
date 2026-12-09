@@ -5,7 +5,8 @@ set -e
 echo "Generating Dataland API clients..."
 ./bin/generate_dataland_api_clients.sh
 echo "Installing dependencies..."
-pdm install --prod
+# Install exactly the locked versions; never re-resolve at start
+pdm install --prod --frozen-lockfile
 
 echo "Starting up DatalandMCP..."
 source .venv/bin/activate
