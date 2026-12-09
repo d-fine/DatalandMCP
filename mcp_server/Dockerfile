@@ -19,9 +19,10 @@ RUN apk add --no-cache \
 RUN python3 -m pip install --break-system-packages pdm
 
 # Copy project files
-COPY pyproject.toml /app/
+# The lockfile is required: without it pdm resolves the newest dependency versions at container start, which
+# breaks the server (e.g. pydantic >= 2.12 is incompatible with the pinned mcp/fastmcp versions)
+COPY pyproject.toml pdm.lock /app/
 COPY README.md /app/
-COPY mcp.json /app/
 COPY bin/ /app/bin/
 COPY src/ /app/src/
 COPY entrypoint.sh /app/entrypoint.sh
@@ -34,8 +35,7 @@ RUN dos2unix /app/entrypoint.sh /app/healthcheck.sh /app/bin/*.sh && \
 # Set environment variables
 ENV PYTHONPATH=/app/src
 
-# Expose ports for the servers
-EXPOSE 8000
+# Expose the MCP server port (reachable only via the reverse proxy, not published to the host)
 EXPOSE 8001
 
 # Install dependencies and run mcp server

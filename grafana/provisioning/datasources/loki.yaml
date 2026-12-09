@@ -1,0 +1,12 @@
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    type: loki
+    access: proxy
+    # Fixed uid: the provisioned dashboards (copied from the Dataland stack) reference this datasource uid
+    uid: P8E80F9AEF21F6940
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+    isDefault: true

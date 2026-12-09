@@ -1,172 +1,321 @@
 # DatalandMCP
 
-This repository contains an MCP server that allows LLMs to access data from Dataland.
-Additionally, the open-source chat client [LibreChat](https://www.librechat.ai/) can be launched within this repository and serve as the MCP host.
+This repository contains a Model Context Protocol (MCP) server that lets LLM clients access data
+from [Dataland](https://dataland.com). It is hosted at **`https://mcp.dataland.com/mcp`** and
+protected by OAuth: on first connect, your MCP client redirects you to Dataland's Keycloak to log
+in, and the server then acts on your behalf using your own Dataland permissions (per-user
+authorization).
 
 ## Table of Contents
-- [Prerequisites](#prerequisites)
-- [Quick Start with Docker Compose](#quick-start-with-docker-compose)
-  - [Launch](#launch)
-  - [Configure LibreChat](#configure-librechat)
-- [Troubleshooting](#troubleshooting)
+- [Using the hosted server](#using-the-hosted-server)
+  - [Add the connector in Claude.ai](#add-the-connector-in-claudeai)
+  - [Add the connector in ChatGPT](#add-the-connector-in-chatgpt)
+  - [Available tools](#available-tools)
+- [Operations](#operations)
+  - [Architecture](#architecture)
+  - [Deployment (CD)](#deployment-cd)
+  - [Logging](#logging)
+  - [Known limitations](#known-limitations)
 - [Development Setup](#development-setup)
+  - [Prerequisites for Development](#prerequisites-for-development)
   - [Dataland Client](#dataland-client)
+  - [Running the server locally](#running-the-server-locally)
+  - [Using the server from coding assistants](#using-the-server-from-coding-assistants)
+- [Troubleshooting](#troubleshooting)
 
-## Prerequisites
-- Have [Docker Desktop](https://www.docker.com/products/docker-desktop/) installed
-- Create a personal account on https://dataland.com and https://test.dataland.com
+## Using the hosted server
 
-## Quick Start with Docker Compose
+The server is reachable at `https://mcp.dataland.com/mcp` and speaks the streamable-http MCP
+transport. You do **not** need an API key or any local setup — you authenticate interactively
+through Dataland's login. You only need a Dataland account (create one at https://dataland.com).
 
-The easiest way to get started is by using Docker Compose, which starts the MCP server and LibreChat with one command.
+The first time a client connects, it performs the OAuth handshake automatically:
 
-**Note**: LibreChat requires some configuration prior to launching the service. See instructions [below](#configure-librechat). 
+1. The client discovers the server's OAuth metadata at
+   `https://mcp.dataland.com/.well-known/oauth-protected-resource` and registers itself dynamically.
+2. You are redirected to Dataland's Keycloak login page.
+3. After you log in (and consent), the client receives a token and the connection is established.
+4. Every tool call is executed with **your** Dataland permissions. Tokens are refreshed silently,
+   so you stay connected without logging in again for each session.
 
-Create a `.env` file at the project root with your Dataland API key:
-```env
-DATALAND_API_KEY=your_api_key_here
+### Add the connector in Claude.ai
+
+1. In Claude.ai, go to **Settings → Connectors → Add custom connector**.
+2. Enter the URL `https://mcp.dataland.com/mcp` and save.
+3. Click **Connect** on the new connector and complete the Dataland/Keycloak login when prompted.
+4. The Dataland tools (see below) become available in your chats.
+
+### Add the connector in ChatGPT
+
+1. Enable connectors/Developer mode (depending on your plan) and choose **Add custom connector / MCP server**.
+2. Enter the URL `https://mcp.dataland.com/mcp`.
+3. Authenticate via the Dataland/Keycloak login when prompted.
+
+### Available tools
+
+All tools run under **your own Dataland account**: what you get depends on your permissions, and portfolios
+and data requests are always your own.
+
+**Reports** (company name + reporting period)
+
+| Tool | Description |
+|:-----|:------------|
+| `Company_Available_Reports` | Lists the available frameworks and reporting periods for a company. |
+| `SFDR_Report` | Retrieves SFDR data for a company and reporting period. |
+| `EU_Taxonomy_Financial_Report` | Retrieves EU Taxonomy data for a financial company. |
+| `EU_Taxonomy_Non_Financial_Report` | Retrieves EU Taxonomy data for a non-financial company. |
+| `EU_Taxonomy_Nuclear_Gas_Report` | Retrieves EU Nuclear & Gas Taxonomy data for a company. |
+| `LKSG_Report` | Retrieves LkSG (Supply Chain Due Diligence Act) data for a company and reporting period. |
+| `PCAF_Report` | Retrieves PCAF (financed emissions) data for a company and reporting period. |
+
+**Lookups**
+
+| Tool | Description |
+|:-----|:------------|
+| `Search_Companies` | Finds companies by name or identifier (LEI, ISIN) and returns **all** matches. Optional filters: country, sector, framework, limit (max. 50). |
+| `Get_Datapoint` | Retrieves one KPI instead of a whole report. Without `data_point_type` it lists the available types. Only for datasets stored as individual data points. |
+| `List_My_Portfolios` | Lists your portfolios and the ones shared with you. |
+| `Get_Portfolio_Companies` | Lists the companies of a portfolio (by name or id) with the frameworks and reporting periods available for each. |
+| `My_Data_Requests` | Lists the data requests you made, newest change first. Optional state filter (e.g. `Open`). |
+| `Dataset_QA_Status` | Shows the datasets of a company visible to you with their QA status (Pending / Accepted / Rejected). The report tools only return accepted data. |
+
+Example prompts: *"Which portfolios do I have, and which of the companies in 'Energy' have SFDR data for 2024?"*,
+*"Show me the Scope 1 emissions of BASF SE for 2024"*, *"Are there any of my data requests still open?"*
+
+`My_Data_Requests` needs the data sourcing API of the Dataland environment. If it is not available there (the client is
+generated at container start and is optional), only that tool reports it as unavailable; all other tools keep working.
+
+## Operations
+
+### Architecture
+
+```
+Claude.ai / ChatGPT / coding assistants
+          |  https://mcp.dataland.com   (TLS, Let's Encrypt)
+          v
+   proxy (nginx)  ──────►  dataland-mcp (FastMCP, streamable-http, :8001)  ──►  Dataland backend (user's own token)
+                                   |  OAuth proxy                                ▲
+                                   └────────────►  Keycloak (https://dataland.com/keycloak, realm datalandsecurity)
+
+   container logs ──► alloy ──► loki ──► grafana (127.0.0.1:3000 only)
 ```
 
-You can create your API key as described [here](https://github.com/d-fine/Dataland/wiki/Use-the-API).
+- **nginx** (`inbound-proxy/`, modelled on `dataland-inbound-proxy` of the Dataland repository) terminates TLS
+  (certbot / Let's Encrypt), disables buffering and uses a one hour read timeout so that streamable-http
+  streams work, serves the `/.well-known/oauth-*` discovery endpoints without authentication and writes one JSON
+  access log line per request to stdout. The query string is deliberately not logged (it carries the OAuth code).
+- **dataland-mcp** validates the Keycloak access token (issuer, signature, expiry – like the Dataland backend) and
+  forwards it to the backend. There is **no shared API key** in hosted mode.
+- **alloy → loki → grafana** is the same logging stack, with the same versions and configuration, as in the Dataland
+  repository (see [Logging](#logging)).
 
-### Launch
+The MCP container has no memory limit; it may use the whole VM.
 
-From the repository root directory, start both the MCP server and host:
+### Deployment (CD)
+
+`.github/workflows/CD.yml` runs on every push to `main` (and manually). It runs the CI workflow (unit tests,
+shellcheck, compose/nginx validation, image builds for all five images), deploys the stack with
+`deployment/deployment.sh` and then runs `deployment/verify_deployment.sh` (health over valid TLS, OAuth discovery
+metadata, clean 401 without token, containers, Loki received logs).
+
+GitHub **secrets**: `OTC_SSH_PRIVATE_KEY`, `OTC_HOST`, `OTC_USER`, `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`,
+`MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `GRAFANA_PASSWORD`.
+GitHub **variables**: `OTC_HOST_KEYS` (the server's SSH host keys, i.e. the output of
+`ssh-keyscan <host>`, compared against the fingerprints shown in the OTC console), `GRAFANA_ADMIN`,
+`LETSENCRYPT_EMAIL`, and optionally `DATALAND_BASE_URL` (default `https://dataland.com`).
+
+Secrets only live in GitHub secrets and in the server's `.env` (mode 600). They are passed to the scripts as
+environment variables, never as command line arguments, and are never echoed.
+
+Server prerequisites: Ubuntu VM with Docker (compose plugin), `rsync` and `logrotate`, a user with passwordless
+`sudo`, ports 80 and 443 open (80 is needed for the Let's Encrypt challenge), DNS `mcp.dataland.com` pointing to
+the VM. The deployment also removes leftovers of earlier setups of the host
+(`deployment/cleanup_legacy_services.sh`).
+
+The Keycloak client must be a **confidential** client with the standard flow and PKCE (`S256`) and the redirect URI
+`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token.
+
+### Logging
+
+Alloy collects the docker logs of all containers (via the docker socket), the host's `/var/log` and the output of
+the host's container health check (`health-check/`, a systemd service installed by the deployment), normalizes
+`level`/`status`, and pushes everything to Loki (retention 1 year). Because the nginx access log is JSON, its
+`level` (info / warn for 4xx / error for 5xx) and `status` end up as Loki labels.
+
+Grafana is **not** exposed to the internet. Open it through an SSH tunnel and log in with `GRAFANA_ADMIN` /
+`GRAFANA_PASSWORD`:
 
 ```bash
-./deployment/local_deployment.sh --profile all
+ssh -L 3000:localhost:3000 <user>@<host>      # then open http://localhost:3000
 ```
 
-After successful launch:
-- LibreChat will be available at http://localhost:3080
-- DatalandMCP server streams via http://localhost:8001/mcp
-- MCP server documentation (Swagger UI) will be accessible at http://localhost:8000/DatalandMCP/docs
+The Loki datasource and the "Error Logs" dashboard are provisioned. Useful queries (Explore → Loki):
 
-To stop the services:
+```logql
+{container="proxy"}                              # nginx access log (JSON)
+{container="proxy", level="error"}               # 5xx responses
+{container="dataland-mcp"} |= "ERROR"            # MCP server
+{job="health_check", level="error"}              # unhealthy containers
+```
+
+Alerting (Slack) is intentionally not part of this stack yet.
+
+Loki throttles writes once the disk of the VM is more than 90 % full (WAL disk guard). Keep an eye on the disk usage
+of the VM; logs are silently not ingested above that.
+
+### Pointing the server at another Dataland environment
+
+By default the server calls `https://dataland.com`. To run it against e.g. the clone server, set **both**
+`KEYCLOAK_BASE_URL=https://clone.dataland.com/keycloak` (secret) and `DATALAND_BASE_URL=https://clone.dataland.com`
+(variable). They must belong to the same environment: the backend only accepts tokens of its own Keycloak, and the
+Keycloak client `dataland-mcp` of that environment needs `<MCP_PUBLIC_BASE_URL>/auth/callback` as redirect URI.
+
+### Known limitations
+
+- OAuth state (registered clients, refresh tokens) is kept **in memory** by the FastMCP OAuth proxy. After a restart
+  of the `dataland-mcp` container, connectors have to re-authenticate once.
+- The container generates the Dataland API clients on every start, which needs `dataland.com` to be reachable and
+  takes a few minutes. The deployment waits for it.
+- Keycloak access tokens live 10 minutes. Sessions that last longer rely on the refresh token (supported by the
+  pinned `fastmcp` 2.12).
+
+## Development Setup
+
+For development you run the MCP server locally without the hosted OAuth layer. The simplest mode
+authenticates with a static Dataland API key over the `stdio` transport — convenient for testing
+the tools from an MCP client such as Claude Desktop or the MCP Inspector.
+
+### Prerequisites for Development
+- Have Python 3.12 installed.
+- Have [PDM installed](https://pdm-project.org/latest/) (on Windows, open Command Prompt, run the
+  command below, then restart your PC):
+  ```powershell
+  powershell -ExecutionPolicy ByPass -c "irm https://pdm-project.org/install-pdm.py | py -"
+  ```
+- Have Java installed (used by the API client generator). The
+  [IntelliJ IDEA Community Edition](https://www.jetbrains.com/idea/download/?section=windows) bundles it.
+- Have an editor such as [Visual Studio Code](https://code.visualstudio.com/Download) or
+  [PyCharm Community Edition](https://www.jetbrains.com/pycharm/).
+
+Clone this repository via `git clone`.
+
+### Dataland Client
+- Create a `.env` file at the project root based on `.env.example`. For local development set
+  `DATALAND_API_KEY` to your API key (create one as described
+  [here](https://github.com/d-fine/Dataland/wiki/Use-the-API)).
+- Execute `./bin/setup_dev_environment.sh` from the `mcp_server` directory using a Git Bash shell.
+
+### Running the server locally
+
+From the `mcp_server` directory:
+
 ```bash
-docker compose --profile all down
+# stdio transport (uses DATALAND_API_KEY as a shared fallback) — ideal for Claude Desktop / MCP Inspector
+python src/dataland_mcp.py --transport stdio
+
+# streamable-http transport — exercises the hosted OAuth path and therefore requires the
+# Keycloak environment variables (see .env.example) to be set
+python src/dataland_mcp.py --transport streamable-http --port 8001 --host 0.0.0.0
 ```
 
-#### Startup Options
+In `streamable-http` mode the server requires the OAuth configuration
+(`KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`, `MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`,
+`MCP_PUBLIC_BASE_URL`). To validate the full connector flow against a public client like Claude.ai,
+expose the local server through a tunnel with a stable hostname (e.g. Cloudflare Tunnel or ngrok),
+set `MCP_PUBLIC_BASE_URL` to the tunnel URL, and register `<tunnel>/auth/callback` as a redirect URI
+in your dev Keycloak client. See `mcp_server/README.md` for container details.
 
-There are three different profiles to only launch and stop specific services. These can be triggered via the `--profile` flag. 
+### Running the tests
 
-| `--profile` | DatalandMCP | LibreChat |
-|:------------|:-----------:|:---------:|
-| `mcp`       |      ✅      |     ❌     |
-| `librechat` |      ❌      |     ✅     |
-| `all`       |      ✅      |     ✅     |
-
-**Note**: The startup option `librechat` is to be used if an instance of the MCP server is deployed on a remote machine and the user only wants to run LibreChat locally.
-
-#### Docker Volumes (User data, configurations, ...)
-
-LibreChat stores specific data (e.g. user accounts) in volumes that are preserved between service restarts.
+The unit tests (`mcp_server/tests/`, covering `auth.py` and the token forwarding) do not need the generated
+Dataland clients; they are mocked unless installed.
 
 ```bash
-# List all volumes
-docker volume ls
-
-# Stop the services first
-docker compose --profile all down
-
-# Remove specific volumes to start fresh
-docker volume rm <volume-name1> <volume_name2>
-
-# Start services again
-./deployment/local_deployment.sh --profile all
+cd mcp_server
+pip install -r requirements-test.txt   # Python 3.12
+python -m pytest
 ```
 
-### Configure LibreChat
+### Using the server from coding assistants
 
-LibreChat can be configured via a `librechat.yaml` file in the project root. 
+Once the [dev setup](#dataland-client) is complete (so `mcp_server/.venv` exists with the generated
+Dataland clients) and you have a `DATALAND_API_KEY`, you can wire the local server into a coding
+assistant over the `stdio` transport. In this mode the server authenticates with your API key, so
+every tool call runs with your Dataland permissions — no OAuth/tunnel needed.
 
-**Note**: A separate file `.env.librechat` contains the environment variables needed for LibreChat. They do not contain private secrets and do not need to be modified.
+All three tools below launch the **same** command, the project virtualenv's Python running the
+server script. Both paths are absolute, so the command works from any directory. Replace
+`/ABS/DatalandMCP` with the absolute path to your clone and `YOUR_DATALAND_API_KEY` with your key:
 
-The DatalandMCP server is already configured in LibreChat which expects the server to run on port 8001.
-Using other ports will require to amend the port also in the `librechat.yaml` file.
-
-```yaml
-# DatalandMCP Server Connection
-mcpServers:
-  Dataland:
-    type: http
-    url: http://host.docker.internal:8001/mcp
-    timeout: 60000
+```
+/ABS/DatalandMCP/mcp_server/.venv/bin/python /ABS/DatalandMCP/mcp_server/src/dataland_mcp.py --transport stdio
 ```
 
-The following steps illustrate how to connect an Azure OpenAI model to LibreChat.
+> **Windows:** use `\.venv\Scripts\python.exe` instead of `/.venv/bin/python`, and Windows-style
+> absolute paths (escape backslashes in JSON/TOML, e.g. `C:\\Dev\\DatalandMCP\\mcp_server\\...`).
 
-1. **Stop running services**:
-   ```bash
-   docker compose --profile all down
-   ```
+#### Claude Code
 
-2. **Add API key**: Add the `API_KEY` of the deployed model to the `.env` file:
-   ```env
-   AZURE_OPENAI_API_KEY=your_api_key_here
-   ```
+```bash
+claude mcp add --env DATALAND_API_KEY=YOUR_DATALAND_API_KEY --transport stdio dataland \
+  -- /ABS/DatalandMCP/mcp_server/.venv/bin/python /ABS/DatalandMCP/mcp_server/src/dataland_mcp.py --transport stdio
+```
 
-3. **Add model to config file**: Open the `librechat.yaml` file located in the project root. 
-   Go to the `endpoints` object and uncomment the `azureOpenAI` configuration:
-   ```yaml
-   # Azure OpenAI configuration
-   endpoints:
-     azureOpenAI:
-       titleModel: "" # Name of the deployed model in Azure, e.g. "d-fine-azure-gpt-5".
-       groups:
-         - group: "" # Arbitrary name, e.g. "dataland-group"
-           apiKey: "${AZURE_OPENAI_API_KEY}" # Azure OpenAI API KEY from .env
-           instanceName: "" # Azure resource name, e.g. "dataland-mcp-resource"
-           version: "" # API version, e.g. "2024-12-01-preview"
-           models:
-             displayed-model-name: # Change to name of the deployed model in Azure, e.g. "d-fine-azure-gpt-5".
-               deploymentName: "" # Name of the deployed model in Azure, e.g. "d-fine-azure-gpt-5".
-               version: "" # API version same as above, e.g. "2024-12-01-preview"
-   ```
+Everything after `--` is the launch command. The equivalent `.mcp.json` entry (project scope):
 
-   Fill out the configuration with the corresponding values of your deployed model. Note that the `displayed-model-name` key also needs to be changed to your model name.
+```json
+{
+  "mcpServers": {
+    "dataland": {
+      "command": "/ABS/DatalandMCP/mcp_server/.venv/bin/python",
+      "args": ["/ABS/DatalandMCP/mcp_server/src/dataland_mcp.py", "--transport", "stdio"],
+      "env": { "DATALAND_API_KEY": "YOUR_DATALAND_API_KEY" }
+    }
+  }
+}
+```
 
-4. **Add model specifications**: Within the `librechat.yaml` file, go to the `modelSpecs` object and uncomment the configuration.
+#### OpenCode
 
-   ```yaml
-   # Model Specification
-   modelSpecs:
-     enforce: false
-     prioritize: true
-     list:
-       - name: "dataland-mcp-gpt-X" # Unique identifier, change accordingly
-         label: "Dataland Assistant (GPT-X)" # Displayed name, change accordingly
-         default: true
-         description: "Retrieves and analyzes ESG data from Dataland."
-         preset:
-           endpoint: "azureOpenAI"
-           model: "your_model_here" # Model name of the configured endpoint below
-           ...
-   ```
+Add to `opencode.json` (project root) or `~/.config/opencode/opencode.json`:
 
-   For `model` use the name of the deployed model (`titleModel` from the previous step). Amend `name` and `label` according to the used GPT version.
-   The other values must **not** be changed.
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "dataland": {
+      "type": "local",
+      "command": ["/ABS/DatalandMCP/mcp_server/.venv/bin/python", "/ABS/DatalandMCP/mcp_server/src/dataland_mcp.py", "--transport", "stdio"],
+      "enabled": true,
+      "environment": { "DATALAND_API_KEY": "YOUR_DATALAND_API_KEY" }
+    }
+  }
+}
+```
 
-5. **Start the services**:
-   ```bash
-   ./deployment/local_deployment.sh --profile all
-   ```
-   **Note**: Initially, LibreChat may report that the connection to the MCP server has failed. This occurs because the LibreChat service starts more quickly than the DatalandMCP service; hence, the MCP server might not yet be running. As soon as the server is running, LibreChat will connect without requiring a restart.
-   
-6. **Create a LibreChat account**: Navigate to http://localhost:3080 and create an account.
-   
-   <img width="1651" height="927" alt="image" src="https://github.com/user-attachments/assets/319b93d2-059c-40b5-b315-a0779f23efaf" />
-   
-7. **Select the Dataland MCP server**: Upon successful connection with the MCP server, a button will appear in the chat window. Select **Dataland** and start chatting.
-   
-   <img width="898" height="159" alt="image" src="https://github.com/user-attachments/assets/33eb9c13-df6d-44b5-8905-c2560325b1ba" />
+#### OpenAI Codex CLI
+
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.dataland]
+command = "/ABS/DatalandMCP/mcp_server/.venv/bin/python"
+args = ["/ABS/DatalandMCP/mcp_server/src/dataland_mcp.py", "--transport", "stdio"]
+env = { DATALAND_API_KEY = "YOUR_DATALAND_API_KEY" }
+```
+
+> **Tip — use the hosted server instead:** to skip the local build entirely, point a tool at the
+> deployed endpoint and let the Keycloak login handle authentication (no API key). For example, in
+> Claude Code: `claude mcp add --transport http dataland https://mcp.dataland.com/mcp`; in OpenCode,
+> use `"type": "remote", "url": "https://mcp.dataland.com/mcp"`.
 
 ## Troubleshooting
 
 ### WSL Segmentation Errors (Windows Users)
 
-If you're running on Windows with WSL and encounter segmentation faults during `pdm install`, this is likely due to insufficient RAM allocation. Create a `.wslconfig` file in your Windows user directory (`C:\Users\[username]\.wslconfig`) with the following content:
+If you run on Windows with WSL and hit segmentation faults during `pdm install`, this is likely due
+to insufficient RAM allocation. Create a `.wslconfig` file in your Windows user directory
+(`C:\Users\[username]\.wslconfig`) with:
 
 ```ini
 [wsl2]
@@ -175,23 +324,5 @@ processors=4
 swap=2GB
 ```
 
-Adjust the memory allocation based on your system's available RAM. After creating the file, restart WSL by running `wsl --shutdown` in PowerShell and then reopen your WSL terminal.
-
-## Development Setup
-
-For development purposes, you may want to set up the environment locally without Docker.
-
-### Prerequisites for Development
-- Have Python 3.11 or 3.12 installed
-- Have [PDM installed](https://pdm-project.org/latest/) on your machine (on Windows, open Command Prompt and execute the following command to download PDM, then restart your PC):
-  ```powershell
-  powershell -ExecutionPolicy ByPass -c "irm https://pdm-project.org/install-pdm.py | py -"
-  ```
-- Have Java installed (if you have attended the d-fine Basic IT training during onboarding you should already have it). It is recommended to use the [IntelliJ IDEA Community Edition](https://www.jetbrains.com/idea/download/?section=windows).
-- Have [Visual Studio Code](https://code.visualstudio.com/Download) or [PyCharm Community Edition](https://www.jetbrains.com/pycharm/) installed.
-
-Clone this repository to a designated folder via `git clone`.
-
-### Dataland Client
-- Create a `.env` file at the project root based on the `.env.example` file. Set `DATALAND_MCP_ROOT_DIR` to the repository root on your machine and `DATALAND_API_KEY` to your API key (you can create one as described [here](https://github.com/d-fine/Dataland/wiki/Use-the-API)).
-- Execute `.\bin\setup_dev_environment.sh` using a Git Bash shell from your repository root.
+Adjust the memory allocation to your system. After creating the file, restart WSL with
+`wsl --shutdown` in PowerShell and reopen your WSL terminal.

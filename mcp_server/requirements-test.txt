@@ -1,0 +1,10 @@
+# Dependencies needed to run the unit tests (pip install -r requirements-test.txt; pytest).
+# fastmcp / mcp / pydantic / starlette are pinned to the versions of pdm.lock. The generated Dataland API clients are
+# not needed: tests/conftest.py replaces them with mocks if they are not installed.
+fastmcp==2.12.2
+mcp==1.13.1
+pydantic==2.11.7
+pydantic-core==2.33.2
+starlette==0.47.3
+authlib==1.6.3
+pytest>=8,<10

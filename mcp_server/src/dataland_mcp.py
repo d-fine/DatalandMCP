@@ -3,8 +3,12 @@
 __version__ = "0.0.1"
 
 import argparse
+import os
+
+from auth import build_keycloak_auth
 from server import DatalandMCPServer
-from dataland_client import PRODUCTION_INSTANCE, DatalandClient
+from dataland_client import PRODUCTION_INSTANCE, build_client_from_token
+
 
 def main() -> None:
     # Pass arguments to define transport type (e.g. stdio, streamable-http), etc.
@@ -19,12 +23,23 @@ def main() -> None:
     parser.add_argument("--port", dest="port", type=int, default=None)
     args = parser.parse_args()
 
-    # Initialize DatalandClient
-    DatalandClient.set_global_client(PRODUCTION_INSTANCE.client)
-    client = DatalandClient.get_global_client()
+    transport = (args.transport or "stdio").strip().lower()
 
-    dataland_mcp = DatalandMCPServer(client)
-    dataland_mcp.run(args.transport, args.host, args.port)
+    auth = None
+    fallback_client = None
+    if transport in {"http", "streamable-http"}:
+        # Hosted mode: per-user authorization via Keycloak OAuth. Each tool call forwards the
+        # caller's access token to the Dataland backend.
+        auth = build_keycloak_auth()
+    else:
+        # Local/dev stdio mode: fall back to a shared API key if one is configured.
+        api_key = os.getenv(PRODUCTION_INSTANCE.api_key_env)
+        if api_key:
+            fallback_client = build_client_from_token(api_key)
+
+    dataland_mcp = DatalandMCPServer(auth=auth, fallback_client=fallback_client)
+    dataland_mcp.run(transport, args.host, args.port)
+
 
 if __name__ == "__main__":
     main()

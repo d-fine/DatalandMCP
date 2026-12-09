@@ -1,27 +1,105 @@
-name: Build and Push datalandmcp
+name: CI
 
 on:
   push:
-    branches:
-      - '**'
+    # main is built by the CD workflow, which calls this workflow before it deploys
+    branches-ignore:
+      - main
   workflow_dispatch:
+  workflow_call:
 
 env:
-  IMAGE_NAME: ghcr.io/d-fine/datalandmcp
+  IMAGE_PREFIX: ghcr.io/d-fine
 
 jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: mcp_server/requirements-test.txt
+
+      - name: Install test dependencies
+        run: pip install -r mcp_server/requirements-test.txt
+
+      - name: Run unit tests
+        working-directory: mcp_server
+        run: python -m pytest
+
+  validate-deployment-files:
+    name: Validate deployment files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Shellcheck
+        run: shellcheck --severity=warning deployment/*.sh health-check/healthCheck.sh inbound-proxy/scripts/*.sh inbound-proxy/docker-entrypoint.d/*.sh
+
+      - name: Validate docker compose file
+        run: |
+          cat > /tmp/ci.env <<'ENV'
+          DATALAND_MCP_TAG=ci
+          KEYCLOAK_BASE_URL=https://dataland.example/keycloak
+          KEYCLOAK_REALM=realm
+          MCP_OAUTH_CLIENT_ID=client
+          MCP_OAUTH_CLIENT_SECRET=secret
+          MCP_PUBLIC_BASE_URL=https://mcp.example
+          GRAFANA_ADMIN=admin
+          GRAFANA_PASSWORD=password
+          PROXY_PRIMARY_URL=mcp.example
+          PROXY_LETSENCRYPT_PATH=/etc/letsencrypt/live/mcp.example
+          PROXY_LETSENCRYPT_ARGS=-d mcp.example
+          LOKI_VOLUME=/tmp/loki
+          ENV
+          docker compose --env-file /tmp/ci.env config --quiet
+
+      - name: Check that nginx accepts the proxy configuration
+        run: |
+          docker build -t inbound-proxy-ci inbound-proxy
+          docker run --rm \
+            -e PROXY_PRIMARY_URL=mcp.example \
+            -e PROXY_LETSENCRYPT_PATH=/etc/letsencrypt/live/mcp.example \
+            -e PROXY_LETSENCRYPT_ARGS=ignored \
+            --entrypoint sh inbound-proxy-ci \
+            -c '/docker-entrypoint.sh true && nginx -t'
+
   build-and-push:
-    name: Build and push image
+    name: Build and push ${{ matrix.image }}
+    needs:
+      - test
+      - validate-deployment-files
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: datalandmcp
+            context: ./mcp_server
+          - image: datalandmcp-inbound-proxy
+            context: ./inbound-proxy
+          - image: datalandmcp-loki
+            context: ./loki
+          - image: datalandmcp-alloy
+            context: ./alloy
+          - image: datalandmcp-grafana
+            context: ./grafana
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -29,18 +107,18 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ${{ env.IMAGE_NAME }}
+          images: ${{ env.IMAGE_PREFIX }}/${{ matrix.image }}
           tags: |
             type=ref,event=branch
             type=ref,event=tag
             type=sha, format=long, prefix=
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: ./mcp_server
+          context: ${{ matrix.context }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
