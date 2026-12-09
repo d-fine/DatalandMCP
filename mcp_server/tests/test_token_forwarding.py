@@ -269,3 +269,38 @@ def test_tool_call_reaches_the_backend_with_the_token_of_the_caller(hosted_app):
         _call_tool_as(hosted_app, bob, "Company_Available_Reports", {"company_name": "BASF SE"})
 
     assert tokens_seen_by_the_backend == [alice, bob]
+
+
+# --- target Dataland environment -------------------------------------------------------------------------------------
+
+
+def test_backend_defaults_to_production(monkeypatch):
+    monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+def test_backend_can_be_pointed_at_another_environment(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
+
+    client = build_client_from_token("user-token")
+
+    assert client.dataland_url == "https://clone.dataland.com"
+    assert client.api_key == "user-token"
+
+
+def test_empty_base_url_means_production(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "")
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+def test_source_links_point_to_the_configured_environment(monkeypatch):
+    from dataland_backend.models.data_type_enum import DataTypeEnum
+    from server_utils import DatalandMCPUtils
+
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com")
+
+    url = DatalandMCPUtils.construct_data_url("abc", "2024", DataTypeEnum.SFDR)
+
+    assert url.startswith("https://clone.dataland.com/companies/abc/")

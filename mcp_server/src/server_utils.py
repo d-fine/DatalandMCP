@@ -4,7 +4,7 @@ from typing import Union, Dict, List, Callable
 
 from pydantic import BaseModel
 
-from dataland_client import DatalandClient
+from dataland_client import DatalandClient, get_dataland_base_url
 from dataland_backend.models.sfdr_data import SfdrData
 from dataland_backend.models.eutaxonomy_financials_data import EutaxonomyFinancialsData
 from dataland_backend.models.eutaxonomy_non_financials_data import EutaxonomyNonFinancialsData
@@ -111,4 +111,4 @@ class DatalandMCPUtils:
 
         :return: Constructed Dataland URL of the given company, data framework and reporting period.
         """
-        return f"https://dataland.com/companies/{company_id}/frameworks/{data_type.value}/reportingPeriods/{reporting_period}"
+        return f"{get_dataland_base_url()}/companies/{company_id}/frameworks/{data_type.value}/reportingPeriods/{reporting_period}"

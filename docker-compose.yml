@@ -51,6 +51,8 @@ services:
       MCP_OAUTH_CLIENT_ID: ${MCP_OAUTH_CLIENT_ID:?MCP_OAUTH_CLIENT_ID is not set}
       MCP_OAUTH_CLIENT_SECRET: ${MCP_OAUTH_CLIENT_SECRET:?MCP_OAUTH_CLIENT_SECRET is not set}
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?MCP_PUBLIC_BASE_URL is not set}
+      # Dataland environment whose backend is called with the user tokens (must match the Keycloak of KEYCLOAK_BASE_URL)
+      DATALAND_BASE_URL: ${DATALAND_BASE_URL:-https://dataland.com}
     # Reachable only through the proxy, not published to the host
     expose:
       - "8001"

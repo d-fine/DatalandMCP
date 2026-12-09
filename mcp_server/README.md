@@ -47,6 +47,7 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 | `MCP_OAUTH_CLIENT_ID` | `dataland-mcp` | Confidential Keycloak client id |
 | `MCP_OAUTH_CLIENT_SECRET` | _(secret)_ | Confidential Keycloak client secret |
 | `MCP_PUBLIC_BASE_URL` | `https://mcp.dataland.com` | Public URL of this server |
+| `DATALAND_BASE_URL` | `https://dataland.com` | Dataland environment whose backend is called (optional; must match the Keycloak of `KEYCLOAK_BASE_URL`) |
 
 For local development over `stdio`, set `DATALAND_API_KEY` instead; it is used as a shared fallback
 when no per-user OAuth token is present.

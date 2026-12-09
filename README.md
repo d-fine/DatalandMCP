@@ -98,7 +98,7 @@ GitHub **secrets**: `OTC_SSH_PRIVATE_KEY`, `OTC_HOST`, `OTC_USER`, `KEYCLOAK_BAS
 `MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `GRAFANA_PASSWORD`.
 GitHub **variables**: `OTC_HOST_KEYS` (the server's SSH host keys, i.e. the output of
 `ssh-keyscan <host>`, compared against the fingerprints shown in the OTC console), `GRAFANA_ADMIN`,
-`LETSENCRYPT_EMAIL`.
+`LETSENCRYPT_EMAIL`, and optionally `DATALAND_BASE_URL` (default `https://dataland.com`).
 
 Secrets only live in GitHub secrets and in the server's `.env` (mode 600). They are passed to the scripts as
 environment variables, never as command line arguments, and are never echoed.
@@ -138,6 +138,13 @@ Alerting (Slack) is intentionally not part of this stack yet.
 
 Loki throttles writes once the disk of the VM is more than 90 % full (WAL disk guard). Keep an eye on the disk usage
 of the VM; logs are silently not ingested above that.
+
+### Pointing the server at another Dataland environment
+
+By default the server calls `https://dataland.com`. To run it against e.g. the clone server, set **both**
+`KEYCLOAK_BASE_URL=https://clone.dataland.com/keycloak` (secret) and `DATALAND_BASE_URL=https://clone.dataland.com`
+(variable). They must belong to the same environment: the backend only accepts tokens of its own Keycloak, and the
+Keycloak client `dataland-mcp` of that environment needs `<MCP_PUBLIC_BASE_URL>/auth/callback` as redirect URI.
 
 ### Known limitations
 

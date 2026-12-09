@@ -9,6 +9,7 @@
 #   OTC_HOST, OTC_USER            target VM
 #   DATALAND_MCP_TAG              image tag of the stack to deploy (git sha)
 #   KEYCLOAK_BASE_URL, KEYCLOAK_REALM, MCP_OAUTH_CLIENT_ID, MCP_OAUTH_CLIENT_SECRET, MCP_PUBLIC_BASE_URL
+#   DATALAND_BASE_URL             Dataland environment to call, e.g. https://dataland.com or https://clone.dataland.com
 #   GRAFANA_ADMIN, GRAFANA_PASSWORD
 #   LETSENCRYPT_EMAIL             contact address for the Let's Encrypt certificate of the public host name
 # Optional: LOGGING_OPTIONS_MAX_SIZE, LOGGING_OPTIONS_MAX_FILE, LOKI_USER
@@ -22,6 +23,9 @@ required_vars=(
   KEYCLOAK_BASE_URL KEYCLOAK_REALM MCP_OAUTH_CLIENT_ID MCP_OAUTH_CLIENT_SECRET MCP_PUBLIC_BASE_URL
   GRAFANA_ADMIN GRAFANA_PASSWORD LETSENCRYPT_EMAIL
 )
+# Dataland environment the server talks to; production unless configured otherwise
+export DATALAND_BASE_URL="${DATALAND_BASE_URL:-https://dataland.com}"
+
 for var in "${required_vars[@]}"; do
   if [[ -z "${!var:-}" ]]; then
     echo "Required environment variable $var is not set." >&2
@@ -65,6 +69,7 @@ ssh "$SSH_TARGET" "mkdir -p '${REMOTE_PATH}'"
   env_line MCP_OAUTH_CLIENT_ID
   env_line MCP_OAUTH_CLIENT_SECRET
   env_line MCP_PUBLIC_BASE_URL
+  env_line DATALAND_BASE_URL
   env_line GRAFANA_ADMIN
   env_line GRAFANA_PASSWORD
   env_line PROXY_PRIMARY_URL

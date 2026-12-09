@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import warnings
+from typing import Optional
 from urllib.parse import urljoin
 
 import dataland_backend
@@ -188,14 +189,27 @@ class DatalandInstance:
         return DatalandClient(dataland_url=self.base_url, api_key=os.getenv(self.api_key_env, None))
 
 
-PRODUCTION_INSTANCE = DatalandInstance("https://dataland.com", "DATALAND_API_KEY")
+DEFAULT_DATALAND_BASE_URL = "https://dataland.com"
+
+
+def get_dataland_base_url() -> str:
+    """Base URL of the Dataland environment the server talks to.
+
+    Read from DATALAND_BASE_URL (e.g. https://clone.dataland.com to run against the clone server) and
+    defaults to production. It must be the environment whose Keycloak issues the tokens the server accepts
+    (KEYCLOAK_BASE_URL), otherwise the backend rejects the forwarded user tokens.
+    """
+    return (os.getenv("DATALAND_BASE_URL") or DEFAULT_DATALAND_BASE_URL).rstrip("/")
+
+
+PRODUCTION_INSTANCE = DatalandInstance(DEFAULT_DATALAND_BASE_URL, "DATALAND_API_KEY")
 CLONE_INSTANCE = DatalandInstance("https://clone.dataland.com", "DATALAND_API_KEY")
 TEST_INSTANCE = DatalandInstance("https://test.dataland.com", "DATALAND_TEST_API_KEY")
 DEV2_INSTANCE = DatalandInstance("https://dev2.dataland.com", "DATALAND_DEV2_API_KEY")
 DEV3_INSTANCE = DatalandInstance("https://dev3.dataland.com", "DATALAND_DEV3_API_KEY")
 
 
-def build_client_from_token(token: str, instance: DatalandInstance = PRODUCTION_INSTANCE) -> DatalandClient:
+def build_client_from_token(token: str, instance: Optional[DatalandInstance] = None) -> DatalandClient:
     """Build a DatalandClient authenticated with a runtime user token.
 
     The token is passed straight through as the Bearer ``access_token`` to every generated
@@ -204,6 +218,8 @@ def build_client_from_token(token: str, instance: DatalandInstance = PRODUCTION_
 
     Args:
         token: The user's Keycloak access token (or a static API key) to authenticate with.
-        instance: The Dataland environment to target. Defaults to the production instance.
+        instance: The Dataland environment to target. Defaults to the one configured via DATALAND_BASE_URL
+            (production if unset).
     """
-    return DatalandClient(dataland_url=instance.base_url, api_key=token)
+    base_url = instance.base_url if instance is not None else get_dataland_base_url()
+    return DatalandClient(dataland_url=base_url, api_key=token)
