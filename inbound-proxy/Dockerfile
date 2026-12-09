@@ -1,0 +1,25 @@
+FROM nginx:1.31.9@sha256:08f354a3b44c422021a5c0f5efb3e27f8f90236b5447d3bac4053f5f50ab6760
+
+# Install certbot and cron and delete the default nginx config
+RUN apt-get update && apt-get install -y certbot cron && rm -rf /etc/nginx/* && mkdir -p /etc/nginx/conf.d \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+COPY config /etc/nginx
+COPY templates/*.template /etc/nginx/templates/
+COPY dhparam.pem /certs/dhparam.pem
+COPY docker-entrypoint.d/* /docker-entrypoint.d/
+COPY scripts /scripts
+
+RUN chmod -R +x /docker-entrypoint.d && chmod -R +x /scripts
+# Self-signed dummy certificate so nginx can start before Let's Encrypt has issued a real one
+RUN mkdir -p /certs/dummy \
+    && chown -R root:root /certs \
+    && chmod -R 600 /certs \
+    && openssl req -x509 -nodes -newkey rsa:2048 -days 36500 \
+          -keyout "/certs/dummy/privkey.pem" \
+          -out "/certs/dummy/fullchain.pem" \
+          -subj "/CN=Dummy Certificate"
+
+VOLUME /etc/letsencrypt
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --start-interval=60s --retries=6 CMD curl -fk --header "Host: ${PROXY_PRIMARY_URL}" https://localhost/health/proxy | tee /dev/stderr | grep -q 'UP' || false

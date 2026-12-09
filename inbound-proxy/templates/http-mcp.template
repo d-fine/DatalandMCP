@@ -1,0 +1,60 @@
+server {
+    listen                  443 ssl;
+    listen                  [::]:443 ssl;
+    http2                   on;
+    server_name             ${PROXY_PRIMARY_URL};
+
+    # /certs/live is a symlink directory that either points to the Let's Encrypt certificate or to dummy certificates
+    # (see /scripts/configure-certificate-link.sh)
+    ssl_certificate         /certs/live/fullchain.pem;
+    ssl_certificate_key     /certs/live/privkey.pem;
+
+    # security headers
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options    "nosniff" always;
+
+    # Health of the proxy itself (used by the docker healthcheck)
+    location = /health/proxy {
+        access_log off;
+        default_type text/plain;
+        return 200 'UP';
+    }
+
+    # Health of the MCP server (unauthenticated, see CD smoke test)
+    location = /health {
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    # OAuth / OIDC discovery metadata. MUST be publicly reachable (without any authentication) so that MCP clients
+    # such as Claude.ai can discover the authorization server, e.g.
+    #   /.well-known/oauth-authorization-server
+    #   /.well-known/oauth-protected-resource[/mcp]
+    location ^~ /.well-known/oauth- {
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    # Everything else (/mcp streamable-http endpoint, /authorize, /token, /register, /auth/callback)
+    location / {
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+}
+
+# Reject requests for any other host name on 443 (e.g. direct IP access)
+server {
+    listen                  443 ssl default_server;
+    listen                  [::]:443 ssl default_server;
+    http2                   on;
+
+    ssl_certificate         /certs/live/fullchain.pem;
+    ssl_certificate_key     /certs/live/privkey.pem;
+
+    location / {
+        return 301 https://${PROXY_PRIMARY_URL}$request_uri;
+    }
+}

@@ -11,6 +11,11 @@ authorization).
   - [Add the connector in Claude.ai](#add-the-connector-in-claudeai)
   - [Add the connector in ChatGPT](#add-the-connector-in-chatgpt)
   - [Available tools](#available-tools)
+- [Operations](#operations)
+  - [Architecture](#architecture)
+  - [Deployment (CD)](#deployment-cd)
+  - [Logging](#logging)
+  - [Known limitations](#known-limitations)
 - [Development Setup](#development-setup)
   - [Prerequisites for Development](#prerequisites-for-development)
   - [Dataland Client](#dataland-client)
@@ -55,6 +60,93 @@ The first time a client connects, it performs the OAuth handshake automatically:
 | `EU_Taxonomy_Financial_Report` | Retrieves EU Taxonomy data for a financial company. |
 | `EU_Taxonomy_Non_Financial_Report` | Retrieves EU Taxonomy data for a non-financial company. |
 | `EU_Taxonomy_Nuclear_Gas_Report` | Retrieves EU Nuclear & Gas Taxonomy data for a company. |
+
+## Operations
+
+### Architecture
+
+```
+Claude.ai / ChatGPT / coding assistants
+          |  https://mcp.dataland.com   (TLS, Let's Encrypt)
+          v
+   proxy (nginx)  ──────►  dataland-mcp (FastMCP, streamable-http, :8001)  ──►  Dataland backend (user's own token)
+                                   |  OAuth proxy                                ▲
+                                   └────────────►  Keycloak (https://dataland.com/keycloak, realm datalandsecurity)
+
+   container logs ──► alloy ──► loki ──► grafana (127.0.0.1:3000 only)
+```
+
+- **nginx** (`inbound-proxy/`, modelled on `dataland-inbound-proxy` of the Dataland repository) terminates TLS
+  (certbot / Let's Encrypt), disables buffering and uses a one hour read timeout so that streamable-http
+  streams work, serves the `/.well-known/oauth-*` discovery endpoints without authentication and writes one JSON
+  access log line per request to stdout. The query string is deliberately not logged (it carries the OAuth code).
+- **dataland-mcp** validates the Keycloak access token (issuer, signature, expiry – like the Dataland backend) and
+  forwards it to the backend. There is **no shared API key** in hosted mode.
+- **alloy → loki → grafana** is the same logging stack, with the same versions and configuration, as in the Dataland
+  repository (see [Logging](#logging)).
+
+The MCP container has no memory limit; it may use the whole VM.
+
+### Deployment (CD)
+
+`.github/workflows/CD.yml` runs on every push to `main` (and manually). It runs the CI workflow (unit tests,
+shellcheck, compose/nginx validation, image builds for all five images), deploys the stack with
+`deployment/deployment.sh` and then runs `deployment/verify_deployment.sh` (health over valid TLS, OAuth discovery
+metadata, clean 401 without token, containers, Loki received logs).
+
+GitHub **secrets**: `OTC_SSH_PRIVATE_KEY`, `OTC_HOST`, `OTC_USER`, `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`,
+`MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `GRAFANA_PASSWORD`.
+GitHub **variables**: `OTC_HOST_KEYS` (the server's SSH host keys, i.e. the output of
+`ssh-keyscan <host>`, compared against the fingerprints shown in the OTC console), `GRAFANA_ADMIN`,
+`LETSENCRYPT_EMAIL`.
+
+Secrets only live in GitHub secrets and in the server's `.env` (mode 600). They are passed to the scripts as
+environment variables, never as command line arguments, and are never echoed.
+
+Server prerequisites: Ubuntu VM with Docker (compose plugin), `rsync` and `logrotate`, a user with passwordless
+`sudo`, ports 80 and 443 open (80 is needed for the Let's Encrypt challenge), DNS `mcp.dataland.com` pointing to
+the VM. The deployment also removes leftovers of earlier setups of the host
+(`deployment/cleanup_legacy_services.sh`).
+
+The Keycloak client must be a **confidential** client with the standard flow and PKCE (`S256`) and the redirect URI
+`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token.
+
+### Logging
+
+Alloy collects the docker logs of all containers (via the docker socket), the host's `/var/log` and the output of
+the host's container health check (`health-check/`, a systemd service installed by the deployment), normalizes
+`level`/`status`, and pushes everything to Loki (retention 1 year). Because the nginx access log is JSON, its
+`level` (info / warn for 4xx / error for 5xx) and `status` end up as Loki labels.
+
+Grafana is **not** exposed to the internet. Open it through an SSH tunnel and log in with `GRAFANA_ADMIN` /
+`GRAFANA_PASSWORD`:
+
+```bash
+ssh -L 3000:localhost:3000 <user>@<host>      # then open http://localhost:3000
+```
+
+The Loki datasource and the "Error Logs" dashboard are provisioned. Useful queries (Explore → Loki):
+
+```logql
+{container="proxy"}                              # nginx access log (JSON)
+{container="proxy", level="error"}               # 5xx responses
+{container="dataland-mcp"} |= "ERROR"            # MCP server
+{job="health_check", level="error"}              # unhealthy containers
+```
+
+Alerting (Slack) is intentionally not part of this stack yet.
+
+Loki throttles writes once the disk of the VM is more than 90 % full (WAL disk guard). Keep an eye on the disk usage
+of the VM; logs are silently not ingested above that.
+
+### Known limitations
+
+- OAuth state (registered clients, refresh tokens) is kept **in memory** by the FastMCP OAuth proxy. After a restart
+  of the `dataland-mcp` container, connectors have to re-authenticate once.
+- The container generates the Dataland API clients on every start, which needs `dataland.com` to be reachable and
+  takes a few minutes. The deployment waits for it.
+- Keycloak access tokens live 10 minutes. Sessions that last longer rely on the refresh token (supported by the
+  pinned `fastmcp` 2.12).
 
 ## Development Setup
 
@@ -101,6 +193,17 @@ In `streamable-http` mode the server requires the OAuth configuration
 expose the local server through a tunnel with a stable hostname (e.g. Cloudflare Tunnel or ngrok),
 set `MCP_PUBLIC_BASE_URL` to the tunnel URL, and register `<tunnel>/auth/callback` as a redirect URI
 in your dev Keycloak client. See `mcp_server/README.md` for container details.
+
+### Running the tests
+
+The unit tests (`mcp_server/tests/`, covering `auth.py` and the token forwarding) do not need the generated
+Dataland clients; they are mocked unless installed.
+
+```bash
+cd mcp_server
+pip install -r requirements-test.txt   # Python 3.12
+python -m pytest
+```
 
 ### Using the server from coding assistants
 

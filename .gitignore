@@ -162,3 +162,5 @@ cython_debug/
 #.idea/
 
 clients/
+# Local data of the compose stack
+loki-data/

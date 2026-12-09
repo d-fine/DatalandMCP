@@ -6,35 +6,70 @@ on:
       - main
   workflow_dispatch:
 
-env:
-  DATALAND_MCP_TAG: ${{ github.sha }}
+# Never deploy two versions at the same time
+concurrency:
+  group: deploy-otc
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/CI.yml
+    permissions:
+      contents: read
+      packages: write
+
   deploy:
     name: Deploy to OTC Server
+    needs: ci
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      # Used by the server to pull the images, in case the packages are private
+      packages: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Configure SSH agent
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.OTC_SSH_PRIVATE_KEY }}
-
-      - name: Add OTC to known hosts
+      # Same approach as in the Dataland repository: the private key and the host keys of the server are provided by
+      # GitHub secrets/variables. Host keys are pinned, i.e. the connection is never trust-on-first-use.
+      - name: Configure SSH
+        env:
+          OTC_SSH_PRIVATE_KEY: ${{ secrets.OTC_SSH_PRIVATE_KEY }}
+          OTC_HOST_KEYS: ${{ vars.OTC_HOST_KEYS }}
         run: |
           mkdir -p ~/.ssh
-          ssh-keyscan -H ${{ secrets.OTC_HOST }} >> ~/.ssh/known_hosts
+          chmod 700 ~/.ssh
+          printf '%s\n' "$OTC_HOST_KEYS" > ~/.ssh/known_hosts
+          printf '%s\n' "$OTC_SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa ~/.ssh/known_hosts
+          # Fail on unknown hosts instead of prompting
+          printf 'StrictHostKeyChecking yes\n' > ~/.ssh/config
 
-      - name: Deploy DatalandMCP service
-        run: |
-          bash deployment/deployment.sh \
-          --host ${{ secrets.OTC_HOST }} \
-          --user ${{ secrets.OTC_USER }} \
-          --tag ${{ env.DATALAND_MCP_TAG }} \
-          --keycloak-base-url ${{ secrets.KEYCLOAK_BASE_URL }} \
-          --keycloak-realm ${{ secrets.KEYCLOAK_REALM }} \
-          --client-id ${{ secrets.MCP_OAUTH_CLIENT_ID }} \
-          --client-secret ${{ secrets.MCP_OAUTH_CLIENT_SECRET }}
+      # Secrets are handed over as environment variables only (never as command line arguments) and are never echoed.
+      - name: Deploy DatalandMCP stack
+        env:
+          OTC_HOST: ${{ secrets.OTC_HOST }}
+          OTC_USER: ${{ secrets.OTC_USER }}
+          DATALAND_MCP_TAG: ${{ github.sha }}
+          KEYCLOAK_BASE_URL: ${{ secrets.KEYCLOAK_BASE_URL }}
+          KEYCLOAK_REALM: ${{ secrets.KEYCLOAK_REALM }}
+          MCP_OAUTH_CLIENT_ID: ${{ secrets.MCP_OAUTH_CLIENT_ID }}
+          MCP_OAUTH_CLIENT_SECRET: ${{ secrets.MCP_OAUTH_CLIENT_SECRET }}
+          MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+          GRAFANA_ADMIN: ${{ vars.GRAFANA_ADMIN }}
+          GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+          LETSENCRYPT_EMAIL: ${{ vars.LETSENCRYPT_EMAIL }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash deployment/deployment.sh
+
+      - name: Verify deployment (health, TLS, OAuth discovery, 401, logging)
+        env:
+          OTC_HOST: ${{ secrets.OTC_HOST }}
+          OTC_USER: ${{ secrets.OTC_USER }}
+          MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+        run: bash deployment/verify_deployment.sh
