@@ -1,31 +1,31 @@
 # Dataland MCP Server
 
 This directory contains a Model Context Protocol (MCP) server that provides tools for interacting
-with Dataland APIs. In production it is hosted at `https://mcp.dataland.com/mcp` behind a Caddy
+with Dataland APIs. In production it is hosted at `https://mcp.dataland.com/mcp` behind an nginx
 reverse proxy (TLS via Let's Encrypt) and protected by Keycloak OAuth. See the
-[repository README](../README.md) for end-user connector instructions.
+[repository README](../README.md) for end-user connector instructions and for operations (deployment, logging).
 
 ## Running with Docker
 
-The MCP server is containerized. The `docker-compose.yml` at the repository root runs two services:
+The MCP server is containerized. The `docker-compose.yml` at the repository root runs the following services:
 
 - **`dataland-mcp`** — the MCP server, listening on port `8001` (exposed only inside the Docker
   network, not published to the host).
-- **`caddy`** — the reverse proxy, terminating TLS and forwarding `mcp.dataland.com` to
-  `dataland-mcp:8001`. It publishes ports `80` and `443`.
+- **`proxy`** — the nginx reverse proxy (`inbound-proxy/`), terminating TLS and forwarding
+  `mcp.dataland.com` to `dataland-mcp:8001`. It publishes ports `80` and `443`.
+- **`alloy`**, **`loki`**, **`grafana`** — the logging stack (Grafana is only bound to `127.0.0.1:3000`).
 
 ### Starting the stack
 
-From the repository root, with a `.env` file present (see `.env.example`):
+From the repository root, with a `.env` file present (see `.env.example`; it must be mode 600). The images are
+built and pushed by CI and tagged with the git sha, which is the `DATALAND_MCP_TAG`:
 
 ```bash
 docker compose up -d        # start in the background
-docker compose up --build   # rebuild and start
 docker compose down         # stop
 ```
 
-The Caddy proxy expects a `Caddyfile` next to `docker-compose.yml`; the deployment script copies
-`deployment/Caddyfile` into place automatically (see `deployment/deployment.sh`).
+All services use `restart: unless-stopped`.
 
 ### Container behavior
 
@@ -51,7 +51,7 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 For local development over `stdio`, set `DATALAND_API_KEY` instead; it is used as a shared fallback
 when no per-user OAuth token is present.
 
-### Alternative: direct Docker commands
+### Alternative: direct Docker commands (server only, without proxy and logging)
 
 ```bash
 # Build the image

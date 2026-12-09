@@ -14,8 +14,8 @@ from dataland_backend.models.data_type_enum import DataTypeEnum
 
 
 # Server-level guidance surfaced to clients via the MCP `initialize` handshake. This carries the
-# data-fidelity rules that used to live in the LibreChat system prompt; presentation preferences
-# (tone, formatting, summaries) are intentionally left to the connecting client.
+# data-fidelity rules; presentation preferences (tone, formatting, summaries) are intentionally left
+# to the connecting client.
 SERVER_INSTRUCTIONS = """\
 This server provides access to ESG sustainability reports published on Dataland \
 (the SFDR and EU Taxonomy frameworks).

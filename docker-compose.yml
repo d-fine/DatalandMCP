@@ -1,9 +1,57 @@
+# Docker compose stack of the hosted Dataland MCP server.
+#
+#   proxy         nginx reverse proxy (TLS via Let's Encrypt, the only service reachable from the internet)
+#   dataland-mcp  the MCP server (streamable-http, per-user Keycloak OAuth)
+#   alloy         collects the docker container logs and ships them to loki
+#   loki          log storage
+#   grafana       log exploration; bound to 127.0.0.1 only, reach it with: ssh -L 3000:localhost:3000 <user>@<host>
+#
+# All services are configured via the .env file next to this file (see .env.example).
+
+x-logging: &loki-logging
+  driver: json-file
+  options:
+    tag: "{{.ImageName}}|{{.Name}}|{{.ImageFullID}}|{{.FullID}}"
+    max-size: ${LOGGING_OPTIONS_MAX_SIZE:-100M}
+    max-file: ${LOGGING_OPTIONS_MAX_FILE:-3}
+
 services:
+  proxy:
+    image: ghcr.io/d-fine/datalandmcp-inbound-proxy:${DATALAND_MCP_TAG}
+    container_name: proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # The server name the proxy answers for. All other host names get redirected to it.
+      PROXY_PRIMARY_URL: ${PROXY_PRIMARY_URL:?PROXY_PRIMARY_URL is not set}
+      # Path of the letsencrypt directory (usually /etc/letsencrypt/live/FIRST_DOMAIN_ON_CERT)
+      PROXY_LETSENCRYPT_PATH: ${PROXY_LETSENCRYPT_PATH:?PROXY_LETSENCRYPT_PATH is not set}
+      # Options of the initial Let's Encrypt certificate request, e.g. "-d mcp.dataland.com -m ops@example.com"
+      PROXY_LETSENCRYPT_ARGS: ${PROXY_LETSENCRYPT_ARGS:?PROXY_LETSENCRYPT_ARGS is not set}
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+    depends_on:
+      - dataland-mcp
+    networks:
+      - external
+      - internal
+    logging:
+      <<: *loki-logging
+
   dataland-mcp:
     image: ghcr.io/d-fine/datalandmcp:${DATALAND_MCP_TAG}
-    env_file:
-      - .env
     container_name: dataland-mcp
+    restart: unless-stopped
+    # Only the variables the server needs are passed on (not the whole .env)
+    environment:
+      KEYCLOAK_BASE_URL: ${KEYCLOAK_BASE_URL:?KEYCLOAK_BASE_URL is not set}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:?KEYCLOAK_REALM is not set}
+      MCP_OAUTH_CLIENT_ID: ${MCP_OAUTH_CLIENT_ID:?MCP_OAUTH_CLIENT_ID is not set}
+      MCP_OAUTH_CLIENT_SECRET: ${MCP_OAUTH_CLIENT_SECRET:?MCP_OAUTH_CLIENT_SECRET is not set}
+      MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?MCP_PUBLIC_BASE_URL is not set}
+    # Reachable only through the proxy, not published to the host
     expose:
       - "8001"
     healthcheck:
@@ -11,28 +59,78 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60s
-    deploy:
-      resources:
-        limits:
-          memory: 2G
-        reservations:
-          memory: 512M
+      # On start the container generates the API clients and installs its dependencies
+      start_period: 300s
+    networks:
+      - internal
+    logging:
+      <<: *loki-logging
 
-  caddy:
-    image: caddy:2-alpine
-    container_name: caddy
+  grafana:
+    image: ghcr.io/d-fine/datalandmcp-grafana:${DATALAND_MCP_TAG}
+    container_name: grafana
     restart: unless-stopped
-    depends_on:
-      - dataland-mcp
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN:?GRAFANA_ADMIN is not set}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is not set}
+      GF_SERVER_ROOT_URL: http://localhost:3000/
     ports:
-      - "80:80"
-      - "443:443"
+      - "127.0.0.1:3000:3000"
     volumes:
-      - ./deployment/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - loki
+    networks:
+      - grafana
+      - loki
+    logging:
+      <<: *loki-logging
+
+  loki:
+    image: ghcr.io/d-fine/datalandmcp-loki:${DATALAND_MCP_TAG}
+    container_name: loki
+    restart: unless-stopped
+    user: "${LOKI_USER:-10001:10001}"
+    expose:
+      - "3100"
+    healthcheck:
+      test: ["CMD", "/usr/bin/loki", "-config.file=/etc/loki/loki-config.yaml", "-verify-config"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}:/loki
+    networks:
+      - loki
+    logging:
+      <<: *loki-logging
+
+  alloy:
+    image: ghcr.io/d-fine/datalandmcp-alloy:${DATALAND_MCP_TAG}
+    container_name: alloy
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - alloy_data:/var/lib/alloy/data
+      - /var/log:/var/log
+      # Output of the host's container health check service (see health-check/)
+      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log
+    depends_on:
+      - loki
+    networks:
+      - loki
+    logging:
+      <<: *loki-logging
+
+networks:
+  external:
+  internal:
+  loki:
+  grafana:
 
 volumes:
-  caddy_data:
-  caddy_config:
+  letsencrypt:
+  grafana_data:
+  alloy_data:

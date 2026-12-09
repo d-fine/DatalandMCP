@@ -1,0 +1,9 @@
+# basis image from grafana aaloy
+FROM grafana/alloy:v1.21.3@sha256:8ab871206bd2d8f89277f53abffee5f452a293980788d52f85fa183a87a505a4
+
+COPY ./config /etc/alloy
+RUN apt-get update && apt-get install -y curl
+
+CMD ["run", "--server.http.listen-addr=alloy:8080", "--storage.path=/var/lib/alloy/data", "/etc/alloy/alloy-config.alloy"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --start-interval=60s --retries=6 CMD curl --fail http://alloy:8080 || exit 1
