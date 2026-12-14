@@ -124,6 +124,35 @@ class DatalandMCPUtils:
     MAX_SEARCH_RESULTS = 50
 
     @staticmethod
+    def describe_caller(access_token: Any) -> Dict[str, Any]:
+        """
+        Describes the logged-in user from the claims of the verified Keycloak access token.
+
+        The token itself is never part of the result.
+
+        :param access_token: The verified access token of the current request, or None if there is none.
+        :raises ValueError: If there is no access token (local stdio mode with a shared API key).
+        """
+        if access_token is None:
+            raise ValueError(
+                "Not logged in: this request has no user token (the server runs in local mode with a shared API key)."
+            )
+        claims = getattr(access_token, "claims", None) or {}
+        realm_access = claims.get("realm_access")
+        roles = (realm_access.get("roles") if isinstance(realm_access, dict) else None) or []
+        expires_at = getattr(access_token, "expires_at", None) or claims.get("exp")
+        return {
+            "username": claims.get("preferred_username"),
+            "name": claims.get("name"),
+            "email": claims.get("email"),
+            "userId": claims.get("sub"),
+            "roles": sorted(role for role in roles if isinstance(role, str)),
+            "tokenIssuer": claims.get("iss"),
+            "tokenExpiresAt": datetime.fromtimestamp(int(expires_at), tz=timezone.utc).isoformat() if expires_at else None,
+            "datalandUrl": get_dataland_base_url(),
+        }
+
+    @staticmethod
     def parse_framework(framework: str) -> DataTypeEnum:
         """
         Converts the name of a framework as written by a user or an LLM into a DataTypeEnum.

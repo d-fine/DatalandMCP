@@ -93,6 +93,7 @@ class DatalandMCPServer:
         self.app.tool(name="Get_Portfolio_Companies")(self._get_portfolio_companies)
         self.app.tool(name="My_Data_Requests")(self._my_data_requests)
         self.app.tool(name="Dataset_QA_Status")(self._dataset_qa_status)
+        self.app.tool(name="Whoami")(self._whoami)
 
     def _register_custom_routes(self):
         """Register custom routes to perform health checks."""
@@ -355,6 +356,20 @@ class DatalandMCPServer:
         """
         try:
             return self._utils_for_request().get_dataset_status(company_name=company_name)
+        except Exception as exc:
+            return str(exc)
+
+    def _whoami(self):
+        """
+        Shows which Dataland user the MCP connector is logged in as: username, name, email, user id and the Dataland
+        roles (e.g. ROLE_USER, ROLE_ADMIN) that decide what the other tools may return, plus when the login expires and
+        which Dataland environment is queried. Use it to answer "who am I logged in as" or to explain why a tool
+        shows or hides some data.
+
+        :return: The user and their roles, otherwise an Exception string.
+        """
+        try:
+            return DatalandMCPUtils.describe_caller(get_access_token())
         except Exception as exc:
             return str(exc)
 

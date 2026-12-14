@@ -564,3 +564,78 @@ def test_every_api_call_in_server_utils_exists_in_the_generated_clients():
         except RuntimeError:
             pytest.skip("optional data sourcing client not generated")
         assert hasattr(api, method), f"{api_name} has no method {method}"
+
+
+# --- Whoami ----------------------------------------------------------------------------------------------------------
+
+KEYCLOAK_CLAIMS = {
+    "sub": "user-123",
+    "preferred_username": "alice",
+    "name": "Alice Example",
+    "email": "alice@example.com",
+    "iss": "https://clone.dataland.com/keycloak/realms/datalandsecurity",
+    "realm_access": {"roles": ["ROLE_USER", "ROLE_ADMIN", "offline_access"]},
+}
+
+
+def test_whoami_describes_the_caller_from_the_token_claims(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com")
+    token = NS(token="SECRET-TOKEN", claims=KEYCLOAK_CLAIMS, expires_at=1_700_000_000)
+
+    result = DatalandMCPUtils.describe_caller(token)
+
+    assert result == {
+        "username": "alice",
+        "name": "Alice Example",
+        "email": "alice@example.com",
+        "userId": "user-123",
+        "roles": ["ROLE_ADMIN", "ROLE_USER", "offline_access"],
+        "tokenIssuer": "https://clone.dataland.com/keycloak/realms/datalandsecurity",
+        "tokenExpiresAt": "2023-11-14T22:13:20+00:00",
+        "datalandUrl": "https://clone.dataland.com",
+    }
+
+
+def test_whoami_never_leaks_the_token():
+    token = NS(token="SECRET-TOKEN", claims=KEYCLOAK_CLAIMS, expires_at=1_700_000_000)
+
+    assert "SECRET-TOKEN" not in str(DatalandMCPUtils.describe_caller(token))
+
+
+def test_two_users_get_different_answers():
+    alice = NS(token="a", claims=KEYCLOAK_CLAIMS, expires_at=1)
+    bob_claims = {**KEYCLOAK_CLAIMS, "sub": "user-456", "preferred_username": "bob", "realm_access": {"roles": ["ROLE_USER"]}}
+    bob = NS(token="b", claims=bob_claims, expires_at=1)
+
+    assert DatalandMCPUtils.describe_caller(alice)["roles"] != DatalandMCPUtils.describe_caller(bob)["roles"]
+    assert DatalandMCPUtils.describe_caller(bob)["username"] == "bob"
+
+
+@pytest.mark.parametrize("claims", [{}, {"realm_access": None}, {"realm_access": {}}, {"realm_access": {"roles": None}}])
+def test_whoami_copes_with_missing_claims(claims):
+    result = DatalandMCPUtils.describe_caller(NS(token="t", claims=claims, expires_at=None))
+
+    assert result["roles"] == []
+    assert result["username"] is None and result["tokenExpiresAt"] is None
+
+
+def test_whoami_without_login_says_so():
+    with pytest.raises(ValueError, match="Not logged in"):
+        DatalandMCPUtils.describe_caller(None)
+
+
+def test_whoami_tool_reads_the_token_of_the_current_request():
+    fn = {t.name: t for t in asyncio.run(DatalandMCPServer().app.get_tools()).values()}["Whoami"].fn
+
+    with patch.object(server, "get_access_token", return_value=NS(token="t", claims=KEYCLOAK_CLAIMS, expires_at=1)):
+        assert fn()["username"] == "alice"
+    with patch.object(server, "get_access_token", return_value=None):
+        assert "Not logged in" in fn()
+
+
+def test_whoami_is_a_registered_tool_without_parameters():
+    tools = asyncio.run(DatalandMCPServer().app.get_tools())
+
+    assert "Whoami" in tools
+    assert tools["Whoami"].parameters.get("required", []) == []
+    assert len(tools["Whoami"].description) > 60
