@@ -33,6 +33,7 @@ EXPECTED_TOOLS = {
     "Get_Portfolio_Companies",
     "My_Data_Requests",
     "Dataset_QA_Status",
+    "Whoami",
 }
 
 

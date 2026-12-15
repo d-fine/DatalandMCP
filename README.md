@@ -78,9 +78,10 @@ and data requests are always your own.
 | `Get_Portfolio_Companies` | Lists the companies of a portfolio (by name or id) with the frameworks and reporting periods available for each. |
 | `My_Data_Requests` | Lists the data requests you made, newest change first. Optional state filter (e.g. `Open`). |
 | `Dataset_QA_Status` | Shows the datasets of a company visible to you with their QA status (Pending / Accepted / Rejected). The report tools only return accepted data. |
+| `Whoami` | Shows which Dataland user you are logged in as: username, name, email, roles, when the login expires and which Dataland environment is queried. Never shows the token. |
 
 Example prompts: *"Which portfolios do I have, and which of the companies in 'Energy' have SFDR data for 2024?"*,
-*"Show me the Scope 1 emissions of BASF SE for 2024"*, *"Are there any of my data requests still open?"*
+*"Show me the Scope 1 emissions of BASF SE for 2024"*, *"Are there any of my data requests still open?"*, *"Who am I logged in as and what roles do I have?"*
 
 `My_Data_Requests` needs the data sourcing API of the Dataland environment. If it is not available there (the client is
 generated at container start and is optional), only that tool reports it as unavailable; all other tools keep working.
