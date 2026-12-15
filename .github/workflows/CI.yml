@@ -97,6 +97,8 @@ jobs:
             context: ./alloy
           - image: datalandmcp-grafana
             context: ./grafana
+          - image: datalandmcp-admin-proxy
+            context: ./admin-proxy
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
