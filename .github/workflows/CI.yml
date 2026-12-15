@@ -41,7 +41,10 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Shellcheck
-        run: shellcheck --severity=warning deployment/*.sh health-check/healthCheck.sh inbound-proxy/scripts/*.sh inbound-proxy/docker-entrypoint.d/*.sh
+        run: shellcheck --severity=warning deployment/*.sh health-check/healthCheck.sh inbound-proxy/scripts/*.sh inbound-proxy/docker-entrypoint.d/*.sh inbound-proxy/tests/*.sh
+
+      - name: Test the certificate request logic of the proxy
+        run: bash inbound-proxy/tests/test_obtain_certs.sh
 
       - name: Validate docker compose file
         run: |
