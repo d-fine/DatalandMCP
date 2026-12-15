@@ -4,7 +4,9 @@
 #   dataland-mcp  the MCP server (streamable-http, per-user Keycloak OAuth)
 #   alloy         collects the docker container logs and ships them to loki
 #   loki          log storage
-#   grafana       log exploration; bound to 127.0.0.1 only, reach it with: ssh -L 3000:localhost:3000 <user>@<host>
+#   admin-proxy   nginx in front of the admin tools (grafana); bound to 127.0.0.1:6789 only, like in Dataland:
+#                 ssh -L 6789:localhost:6789 ubuntu@<host>   ->   http://dataland-admin:6789/grafana
+#   grafana       log exploration; not published, only reachable through the admin proxy
 #
 # All services are configured via the .env file next to this file (see .env.example).
 
@@ -68,6 +70,19 @@ services:
     logging:
       <<: *loki-logging
 
+  admin-proxy:
+    image: ghcr.io/d-fine/datalandmcp-admin-proxy:${DATALAND_MCP_TAG}
+    container_name: admin-proxy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6789:6789"
+    depends_on:
+      - grafana
+    networks:
+      - grafana
+    logging:
+      <<: *loki-logging
+
   grafana:
     image: ghcr.io/d-fine/datalandmcp-grafana:${DATALAND_MCP_TAG}
     container_name: grafana
@@ -75,9 +90,9 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN:?GRAFANA_ADMIN is not set}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD is not set}
-      GF_SERVER_ROOT_URL: http://localhost:3000/
-    ports:
-      - "127.0.0.1:3000:3000"
+      GF_SERVER_ROOT_URL: http://dataland-admin:6789/grafana/
+    expose:
+      - "3000"
     volumes:
       - grafana_data:/var/lib/grafana
     depends_on:

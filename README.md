@@ -98,7 +98,7 @@ Claude.ai / ChatGPT / coding assistants
                                    |  OAuth proxy                                ▲
                                    └────────────►  Keycloak (https://dataland.com/keycloak, realm datalandsecurity)
 
-   container logs ──► alloy ──► loki ──► grafana (127.0.0.1:3000 only)
+   container logs ──► alloy ──► loki ──► admin-proxy (127.0.0.1:6789 only) ──► grafana
 ```
 
 - **nginx** (`inbound-proxy/`, modelled on `dataland-inbound-proxy` of the Dataland repository) terminates TLS
@@ -143,12 +143,18 @@ the host's container health check (`health-check/`, a systemd service installed 
 `level`/`status`, and pushes everything to Loki (retention 1 year). Because the nginx access log is JSON, its
 `level` (info / warn for 4xx / error for 5xx) and `status` end up as Loki labels.
 
-Grafana is **not** exposed to the internet. Open it through an SSH tunnel and log in with `GRAFANA_ADMIN` /
+Grafana is **not** exposed to the internet. Like in Dataland it is reachable through the admin proxy on port 6789 of
+the VM, which only listens on `127.0.0.1`. Open an SSH tunnel and browse to it, then log in with `GRAFANA_ADMIN` /
 `GRAFANA_PASSWORD`:
 
 ```bash
-ssh -L 3000:localhost:3000 <user>@<host>      # then open http://localhost:3000
+ssh -L 6789:localhost:6789 ubuntu@<host>      # keep it open, then browse to http://dataland-admin:6789/grafana
 ```
+
+`dataland-admin` has to resolve to your own machine, the same entry that is needed for Dataland:
+`127.0.0.1 dataland-admin` in `/etc/hosts` (on Windows `C:\Windows\System32\drivers\etc\hosts`). The tunnel uses local
+port 6789 like the Dataland one, so only one of the two can be open at a time. Grafana redirects to its configured
+address (`http://dataland-admin:6789/grafana/`), so do not map it to another local port.
 
 The Loki datasource and the "Error Logs" dashboard are provisioned. Useful queries (Explore → Loki):
 

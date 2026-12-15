@@ -74,7 +74,7 @@ http_redirects_to_https() {
 remote() { ssh "$ssh_target" "$@"; }
 containers_are_running() {
   local name state
-  for name in proxy dataland-mcp loki alloy grafana; do
+  for name in proxy dataland-mcp loki alloy grafana admin-proxy; do
     state="$(remote "sudo docker inspect -f '{{.State.Running}}' $name")" || return 1
     [[ "$state" == "true" ]] || return 1
   done
@@ -83,6 +83,11 @@ loki_has_logs_of() { # container
   local out
   out="$(remote "sudo docker exec alloy curl -fsS http://loki:3100/loki/api/v1/label/container/values")" \
     && grep -q "\"$1\"" <<< "$out"
+}
+grafana_via_admin_proxy() {
+  local out
+  out="$(remote "curl -fsS http://localhost:6789/grafana/api/health")" \
+    && grep -q '"database": *"ok"' <<< "$out"
 }
 grafana_is_up() {
   local out
@@ -97,6 +102,7 @@ wait_for "request without a token gets 401 + WWW-Authenticate" unauthenticated_i
 wait_for "plain HTTP is redirected to HTTPS" http_redirects_to_https
 wait_for "all containers are running" containers_are_running
 wait_for "grafana is up" grafana_is_up
+wait_for "grafana is reachable through the admin proxy on the VM (port 6789, /grafana)" grafana_via_admin_proxy
 # Logging stack: logs of the proxy (JSON access log) and of the MCP server must arrive in Loki
 wait_for "loki received the logs of the proxy" loki_has_logs_of proxy
 wait_for "loki received the logs of the MCP server" loki_has_logs_of dataland-mcp

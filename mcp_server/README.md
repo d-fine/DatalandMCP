@@ -13,7 +13,8 @@ The MCP server is containerized. The `docker-compose.yml` at the repository root
   network, not published to the host).
 - **`proxy`** — the nginx reverse proxy (`inbound-proxy/`), terminating TLS and forwarding
   `mcp.dataland.com` to `dataland-mcp:8001`. It publishes ports `80` and `443`.
-- **`alloy`**, **`loki`**, **`grafana`** — the logging stack (Grafana is only bound to `127.0.0.1:3000`).
+- **`alloy`**, **`loki`**, **`grafana`** — the logging stack. Grafana is only reachable through the **`admin-proxy`**
+  (nginx), which is bound to `127.0.0.1:6789` on the VM, exactly like in Dataland.
 
 ### Starting the stack
 
