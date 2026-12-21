@@ -6,9 +6,11 @@ authors = [
     {name = "Andreas Hoecherl", email = "andreas.hoecherl@d-fine.com"},
 ]
 dependencies = [
-    # Pinned <2.13: OAuthProxy forwards the upstream Keycloak token transparently in 2.12.x;
-    # 2.13 switched to a token-factory pattern that no longer forwards the upstream token.
-    "fastmcp>=2.12.0,<2.13",
+    # 2.13 is the first version whose OAuthProxy hands out its own tokens to the MCP clients instead of the raw
+    # Keycloak tokens, asks for consent before a new client is authorized and expires its OAuth state. Server-side,
+    # get_access_token() still returns the verified Keycloak token, which is forwarded to the Dataland backend.
+    # Pinned to the 2.13 line: later minor versions change the OAuthProxy API again.
+    "fastmcp>=2.13.3,<2.14",
     "mcp[cli]>=1.10.0",
     "dataland-backend @ file:///${PROJECT_ROOT}/clients/backend",
     "dataland-documents @ file:///${PROJECT_ROOT}/clients/documents",

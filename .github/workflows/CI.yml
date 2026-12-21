@@ -55,6 +55,7 @@ jobs:
           MCP_OAUTH_CLIENT_ID=client
           MCP_OAUTH_CLIENT_SECRET=secret
           MCP_PUBLIC_BASE_URL=https://mcp.example
+          MCP_JWT_SIGNING_KEY=0123456789abcdef0123456789abcdef
           GRAFANA_ADMIN=admin
           GRAFANA_PASSWORD=password
           PROXY_PRIMARY_URL=mcp.example

@@ -1,10 +1,8 @@
 """Tests for auth.py (Keycloak OAuthProxy configuration)."""
 
-import asyncio
-
 import pytest
 from fastmcp.server.auth import OAuthProxy
-from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
+from fastmcp.server.auth.providers.jwt import JWTVerifier
 
 from auth import build_keycloak_auth
 
@@ -78,57 +76,3 @@ def test_the_client_secret_is_not_part_of_the_error_message(monkeypatch, keycloa
         build_keycloak_auth()
 
     assert "super-secret-value" not in str(error.value)
-
-
-def _verify(auth: OAuthProxy, token: str):
-    return asyncio.run(auth.load_access_token(token))
-
-
-def _auth_with_local_key(keycloak_env, key_pair: RSAKeyPair) -> OAuthProxy:
-    """The production verifier downloads Keycloak's JWKS; swap it for the public key of a test key pair."""
-    auth = build_keycloak_auth()
-    auth._token_validator = JWTVerifier(public_key=key_pair.public_key, issuer=REALM_URL)
-    return auth
-
-
-def test_valid_token_is_accepted(keycloak_env):
-    key_pair = RSAKeyPair.generate()
-    auth = _auth_with_local_key(keycloak_env, key_pair)
-
-    token = key_pair.create_token(subject="alice", issuer=REALM_URL)
-
-    access_token = _verify(auth, token)
-    assert access_token is not None
-    assert access_token.token == token
-
-
-def test_expired_token_is_rejected(keycloak_env):
-    key_pair = RSAKeyPair.generate()
-    auth = _auth_with_local_key(keycloak_env, key_pair)
-
-    token = key_pair.create_token(issuer=REALM_URL, expires_in_seconds=-60)
-
-    assert _verify(auth, token) is None
-
-
-def test_token_from_another_issuer_is_rejected(keycloak_env):
-    key_pair = RSAKeyPair.generate()
-    auth = _auth_with_local_key(keycloak_env, key_pair)
-
-    token = key_pair.create_token(issuer="https://evil.example/realms/datalandsecurity")
-
-    assert _verify(auth, token) is None
-
-
-def test_token_with_a_foreign_signature_is_rejected(keycloak_env):
-    auth = _auth_with_local_key(keycloak_env, RSAKeyPair.generate())
-
-    token = RSAKeyPair.generate().create_token(issuer=REALM_URL)
-
-    assert _verify(auth, token) is None
-
-
-def test_garbage_token_is_rejected(keycloak_env):
-    auth = _auth_with_local_key(keycloak_env, RSAKeyPair.generate())
-
-    assert _verify(auth, "not-a-jwt") is None

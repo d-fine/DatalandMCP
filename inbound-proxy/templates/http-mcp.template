@@ -37,7 +37,29 @@ server {
         proxy_pass $mcp_upstream;
     }
 
-    # Everything else (/mcp streamable-http endpoint, /authorize, /token, /register, /auth/callback)
+    # OAuth endpoints that anyone can call without login, rate limited (zones see nginx.conf)
+    location = /register {
+        limit_req zone=oauth_register burst=30 nodelay;
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    location ~ ^/(authorize|consent|auth/callback)$ {
+        limit_req zone=oauth_login burst=20 nodelay;
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    location = /token {
+        limit_req zone=oauth_token burst=100 nodelay;
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    # Everything else (/mcp streamable-http endpoint, discovery metadata)
     location / {
         set $mcp_upstream http://dataland-mcp:8001;
         include utils/proxy.conf;

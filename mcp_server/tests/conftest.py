@@ -69,12 +69,20 @@ KEYCLOAK_ENV = {
     "MCP_OAUTH_CLIENT_ID": "dataland-mcp",
     "MCP_OAUTH_CLIENT_SECRET": "super-secret-value",
     "MCP_PUBLIC_BASE_URL": "https://mcp.dataland.example",
+    "MCP_JWT_SIGNING_KEY": "test-signing-key-0123456789abcdef0123456789",
 }
 
 
 @pytest.fixture
-def keycloak_env(monkeypatch):
-    """Sets the complete OAuth configuration the hosted server needs."""
+def keycloak_env(monkeypatch, tmp_path):
+    """Sets the complete OAuth configuration the hosted server needs.
+
+    The OAuth proxy keeps its state on disk below fastmcp's home directory; every test gets a fresh one.
+    """
+    import fastmcp
+
     for name, value in KEYCLOAK_ENV.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MCP_ALLOWED_REDIRECT_URIS", raising=False)
+    monkeypatch.setattr(fastmcp.settings, "home", tmp_path / "fastmcp")
     return dict(KEYCLOAK_ENV)

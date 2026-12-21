@@ -48,6 +48,9 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 | `MCP_OAUTH_CLIENT_ID` | `dataland-mcp` | Confidential Keycloak client id |
 | `MCP_OAUTH_CLIENT_SECRET` | _(secret)_ | Confidential Keycloak client secret |
 | `MCP_PUBLIC_BASE_URL` | `https://mcp.dataland.com` | Public URL of this server |
+| `MCP_JWT_SIGNING_KEY` | _(secret, ≥ 32 characters)_ | Signs the tokens handed out to MCP clients and encrypts the stored OAuth state |
+| `MCP_ALLOWED_REDIRECT_URIS` | `https://client.example/callback,http://localhost:*` | Redirect URIs clients may register, comma separated (optional; default: Claude.ai, ChatGPT, `http://localhost:*`, `http://127.0.0.1:*`, see `DEFAULT_ALLOWED_REDIRECT_URIS` in `src/auth.py`) |
+| `FASTMCP_HOME` | `/data/fastmcp` | Directory of the encrypted OAuth state; must be persistent (optional) |
 | `DATALAND_BASE_URL` | `https://dataland.com` | Dataland environment whose backend is called (optional; must match the Keycloak of `KEYCLOAK_BASE_URL`) |
 
 For local development over `stdio`, set `DATALAND_API_KEY` instead; it is used as a shared fallback

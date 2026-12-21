@@ -60,6 +60,9 @@ jobs:
           MCP_OAUTH_CLIENT_ID: ${{ secrets.MCP_OAUTH_CLIENT_ID }}
           MCP_OAUTH_CLIENT_SECRET: ${{ secrets.MCP_OAUTH_CLIENT_SECRET }}
           MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+          MCP_JWT_SIGNING_KEY: ${{ secrets.MCP_JWT_SIGNING_KEY }}
+          # Optional GitHub variable; empty means the defaults of mcp_server/src/auth.py
+          MCP_ALLOWED_REDIRECT_URIS: ${{ vars.MCP_ALLOWED_REDIRECT_URIS }}
           # Optional GitHub variable; empty means production (https://dataland.com)
           DATALAND_BASE_URL: ${{ vars.DATALAND_BASE_URL }}
           GRAFANA_ADMIN: ${{ vars.GRAFANA_ADMIN }}

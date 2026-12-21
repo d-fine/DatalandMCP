@@ -6,17 +6,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
-from starlette.testclient import TestClient
 
 import dataland_client
 import dataland_mcp
 import server
-from auth import build_keycloak_auth
 from dataland_client import DatalandClient, build_client_from_token
 from server import DatalandMCPServer
 
-REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
+from .oauth_flow import INITIALIZE, MCP_HEADERS, REALM_URL, hosted_server
+
 EXPECTED_TOOLS = {
     # reports
     "Company_Available_Reports",
@@ -176,30 +174,9 @@ def test_tool_list_is_unchanged():
 
 @pytest.fixture
 def hosted_app(keycloak_env):
-    """The hosted server with a verifier that trusts a locally generated key instead of Keycloak's JWKS."""
-    key_pair = RSAKeyPair.generate()
-    auth = build_keycloak_auth()
-    auth._token_validator = JWTVerifier(public_key=key_pair.public_key, issuer=REALM_URL)
-    mcp_server = DatalandMCPServer(auth=auth)
-    with TestClient(mcp_server.app.http_app(transport="streamable-http")) as client:
-        yield SimpleNamespace(client=client, key_pair=key_pair)
-
-
-MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-INITIALIZE = {
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "initialize",
-    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
-}
-
-
-def _rpc_result(response) -> dict:
-    """Both JSON and server-sent-event bodies are possible for streamable-http."""
-    if response.headers["content-type"].startswith("text/event-stream"):
-        data_line = next(line for line in response.text.splitlines() if line.startswith("data:"))
-        return json.loads(data_line[len("data:"):])
-    return response.json()
+    """The hosted server with Keycloak replaced by a locally generated key (see oauth_flow.py)."""
+    with hosted_server() as server:
+        yield server
 
 
 def test_health_is_public(hosted_app):
@@ -210,7 +187,7 @@ def test_health_is_public(hosted_app):
 
 
 def test_oauth_discovery_metadata_is_public(hosted_app):
-    protected_resource = hosted_app.client.get("/.well-known/oauth-protected-resource")
+    protected_resource = hosted_app.client.get("/.well-known/oauth-protected-resource/mcp")
     authorization_server = hosted_app.client.get("/.well-known/oauth-authorization-server")
 
     assert protected_resource.status_code == 200
@@ -227,48 +204,25 @@ def test_mcp_without_token_gets_a_clean_401(hosted_app):
 
     assert response.status_code == 401
     # Tells the client where to start the OAuth flow, i.e. triggers the re-authentication
-    assert "resource_metadata" in response.headers["www-authenticate"]
+    www_authenticate = response.headers["www-authenticate"]
+    assert "resource_metadata" in www_authenticate
+    assert "/.well-known/oauth-protected-resource/mcp" in www_authenticate
 
 
-def test_mcp_with_expired_token_gets_a_clean_401(hosted_app):
-    token = hosted_app.key_pair.create_token(issuer=REALM_URL, expires_in_seconds=-10)
-
+def test_mcp_with_unknown_token_gets_a_clean_401(hosted_app):
     response = hosted_app.client.post(
-        "/mcp", headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"}, json=INITIALIZE
+        "/mcp", headers={**MCP_HEADERS, "Authorization": "Bearer not-a-token"}, json=INITIALIZE
     )
 
     assert response.status_code == 401
     assert "invalid_token" in response.headers["www-authenticate"]
 
 
-def test_mcp_with_foreign_token_gets_a_clean_401(hosted_app):
-    token = RSAKeyPair.generate().create_token(issuer=REALM_URL)
-
-    response = hosted_app.client.post(
-        "/mcp", headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"}, json=INITIALIZE
-    )
-
-    assert response.status_code == 401
-
-
-def _call_tool_as(app, token: str, tool: str, arguments: dict) -> dict:
-    headers = {**MCP_HEADERS, "Authorization": f"Bearer {token}"}
-    initialized = app.client.post("/mcp", headers=headers, json=INITIALIZE)
-    assert initialized.status_code == 200, initialized.text
-    headers["mcp-session-id"] = initialized.headers["mcp-session-id"]
-    app.client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
-    response = app.client.post(
-        "/mcp",
-        headers=headers,
-        json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
-    )
-    assert response.status_code == 200, response.text
-    return _rpc_result(response)
-
-
-def test_tool_call_reaches_the_backend_with_the_token_of_the_caller(hosted_app):
-    alice = hosted_app.key_pair.create_token(subject="alice", issuer=REALM_URL)
-    bob = hosted_app.key_pair.create_token(subject="bob", issuer=REALM_URL)
+def test_tool_call_reaches_the_backend_with_the_keycloak_token_of_the_caller(hosted_app):
+    alice_keycloak = hosted_app.keycloak_token(subject="alice")
+    bob_keycloak = hosted_app.keycloak_token(subject="bob")
+    alice = hosted_app.log_in(alice_keycloak)["access_token"]
+    bob = hosted_app.log_in(bob_keycloak)["access_token"]
     tokens_seen_by_the_backend = []
 
     def fake_utils(client):
@@ -278,10 +232,26 @@ def test_tool_call_reaches_the_backend_with_the_token_of_the_caller(hosted_app):
         return utils
 
     with patch.object(server, "DatalandMCPUtils", side_effect=fake_utils):
-        _call_tool_as(hosted_app, alice, "Company_Available_Reports", {"company_name": "BASF SE"})
-        _call_tool_as(hosted_app, bob, "Company_Available_Reports", {"company_name": "BASF SE"})
+        hosted_app.call_tool(alice, "Company_Available_Reports", {"company_name": "BASF SE"})
+        hosted_app.call_tool(bob, "Company_Available_Reports", {"company_name": "BASF SE"})
 
-    assert tokens_seen_by_the_backend == [alice, bob]
+    # The backend gets the Keycloak tokens, never the tokens the connectors hold
+    assert tokens_seen_by_the_backend == [alice_keycloak, bob_keycloak]
+
+
+def test_whoami_shows_the_keycloak_user(hosted_app):
+    keycloak_token = hosted_app.key_pair.create_token(
+        subject="user-id-1",
+        issuer=REALM_URL,
+        additional_claims={"preferred_username": "alice", "realm_access": {"roles": ["ROLE_USER"]}},
+    )
+    access_token = hosted_app.log_in(keycloak_token)["access_token"]
+
+    result = hosted_app.call_tool(access_token, "Whoami", {})
+
+    text = json.dumps(result)
+    assert "alice" in text and "ROLE_USER" in text and "user-id-1" in text
+    assert keycloak_token not in text
 
 
 # --- target Dataland environment -------------------------------------------------------------------------------------

@@ -13,6 +13,7 @@ authorization).
   - [Available tools](#available-tools)
 - [Operations](#operations)
   - [Architecture](#architecture)
+  - [Security](#security)
   - [Deployment (CD)](#deployment-cd)
   - [Logging](#logging)
   - [Known limitations](#known-limitations)
@@ -32,10 +33,12 @@ through Dataland's login. You only need a Dataland account (create one at https:
 The first time a client connects, it performs the OAuth handshake automatically:
 
 1. The client discovers the server's OAuth metadata at
-   `https://mcp.dataland.com/.well-known/oauth-protected-resource` and registers itself dynamically.
-2. You are redirected to Dataland's Keycloak login page.
-3. After you log in (and consent), the client receives a token and the connection is established.
-4. Every tool call is executed with **your** Dataland permissions. Tokens are refreshed silently,
+   `https://mcp.dataland.com/.well-known/oauth-protected-resource/mcp` and registers itself dynamically.
+2. The server shows a consent page naming the client and where it will send you back to. Only approve it if you
+   just started the connection yourself.
+3. You are redirected to Dataland's Keycloak login page.
+4. After you log in, the client receives a token of the MCP server and the connection is established.
+5. Every tool call is executed with **your** Dataland permissions. Tokens are refreshed silently,
    so you stay connected without logging in again for each session.
 
 ### Add the connector in Claude.ai
@@ -105,25 +108,47 @@ Claude.ai / ChatGPT / coding assistants
   (certbot / Let's Encrypt), disables buffering and uses a one hour read timeout so that streamable-http
   streams work, serves the `/.well-known/oauth-*` discovery endpoints without authentication and writes one JSON
   access log line per request to stdout. The query string is deliberately not logged (it carries the OAuth code).
-- **dataland-mcp** validates the Keycloak access token (issuer, signature, expiry – like the Dataland backend) and
-  forwards it to the backend. There is **no shared API key** in hosted mode.
+- **dataland-mcp** runs the OAuth proxy (see [Security](#security)) and calls the backend with the Keycloak access
+  token of the logged-in user. There is **no shared API key** in hosted mode.
 - **alloy → loki → grafana** is the same logging stack, with the same versions and configuration, as in the Dataland
   repository (see [Logging](#logging)).
 
-The MCP container has no memory limit; it may use the whole VM.
+The MCP container is limited to 2 GB of memory (`mem_limit` in `docker-compose.yml`).
+
+### Security
+
+- **Tokens.** The MCP clients never receive a Keycloak token. After the Keycloak login the server keeps the Keycloak
+  tokens encrypted (volume `mcp_oauth_state`, key derived from `MCP_JWT_SIGNING_KEY`) and hands out its own tokens,
+  whose audience is `<MCP_PUBLIC_BASE_URL>/mcp`. A Keycloak token presented directly to `/mcp` is rejected.
+- **Calls to the backend.** On each request the server maps its token back to the Keycloak access token, verifies it
+  (issuer, signature, expiry – like the Dataland backend, which does not check an audience) and calls the backend
+  with it, so every tool runs with the permissions of the user. This is a deliberate decision: Dataland offers no
+  token exchange for this server. It is not the "token passthrough" the MCP authorization spec forbids, because the
+  token the client presents is issued for this server and is never forwarded.
+- **Client registration.** Anyone can register a client (`/register`, dynamic client registration), but only with a
+  redirect URI from the allow-list `MCP_ALLOWED_REDIRECT_URIS` (default: Claude.ai, ChatGPT, `http://localhost:*`,
+  `http://127.0.0.1:*`; see `mcp_server/src/auth.py`). Otherwise an attacker could register their own callback and
+  receive the login of a user who follows their link. Only `http`/`https` callbacks are supported (no custom schemes
+  such as `vscode://`). Every new client additionally needs the user's consent on a page of the server; the approval
+  only counts if it comes from the browser that displayed the page.
+- **Rate limits.** nginx limits `/register`, `/authorize`, `/consent`, `/auth/callback` and `/token` per client IP
+  (`inbound-proxy/config/nginx.conf`) and answers `429` above that. The OAuth state on disk is capped at 512 MB;
+  above that the oldest entries are evicted.
 
 ### Deployment (CD)
 
 `.github/workflows/CD.yml` runs on every push to `main` (and manually). It runs the CI workflow (unit tests,
 shellcheck, compose/nginx validation, image builds for all five images), deploys the stack with
 `deployment/deployment.sh` and then runs `deployment/verify_deployment.sh` (health over valid TLS, OAuth discovery
-metadata, clean 401 without token, containers, Loki received logs).
+metadata, clean 401 without token, foreign redirect URIs are rejected, containers, Loki received logs).
 
 GitHub **secrets**: `OTC_SSH_PRIVATE_KEY`, `OTC_HOST`, `OTC_USER`, `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`,
-`MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `GRAFANA_PASSWORD`.
+`MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_PUBLIC_BASE_URL`, `MCP_JWT_SIGNING_KEY` (at least 32
+characters, e.g. `openssl rand -hex 32`; changing it logs out all users), `GRAFANA_PASSWORD`.
 GitHub **variables**: `OTC_HOST_KEYS` (the server's SSH host keys, i.e. the output of
 `ssh-keyscan <host>`, compared against the fingerprints shown in the OTC console), `GRAFANA_ADMIN`,
-`LETSENCRYPT_EMAIL`, and optionally `DATALAND_BASE_URL` (default `https://dataland.com`).
+`LETSENCRYPT_EMAIL`, and optionally `DATALAND_BASE_URL` (default `https://dataland.com`) and
+`MCP_ALLOWED_REDIRECT_URIS` (default see [Security](#security)).
 
 Secrets only live in GitHub secrets and in the server's `.env` (mode 600). They are passed to the scripts as
 environment variables, never as command line arguments, and are never echoed.
@@ -134,7 +159,8 @@ the VM. The deployment also removes leftovers of earlier setups of the host
 (`deployment/cleanup_legacy_services.sh`).
 
 The Keycloak client must be a **confidential** client with the standard flow and PKCE (`S256`) and the redirect URI
-`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token.
+`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token. Enable **Consent required**
+on the client, so that Keycloak also asks the user before it logs them in to the MCP server.
 
 ### Logging
 
@@ -179,12 +205,13 @@ Keycloak client `dataland-mcp` of that environment needs `<MCP_PUBLIC_BASE_URL>/
 
 ### Known limitations
 
-- OAuth state (registered clients, refresh tokens) is kept **in memory** by the FastMCP OAuth proxy. After a restart
-  of the `dataland-mcp` container, connectors have to re-authenticate once.
+- OAuth state (registered clients, Keycloak tokens) is stored encrypted in the volume `mcp_oauth_state` and survives
+  restarts. Deleting the volume or changing `MCP_JWT_SIGNING_KEY` logs out all users; connectors then have to
+  re-authenticate once. Pending authorizations and tokens expire on their own; client registrations are kept.
 - The container generates the Dataland API clients on every start, which needs `dataland.com` to be reachable and
   takes a few minutes. The deployment waits for it.
-- Keycloak access tokens live 10 minutes. Sessions that last longer rely on the refresh token (supported by the
-  pinned `fastmcp` 2.12).
+- Keycloak access tokens live 10 minutes. Sessions that last longer rely on the refresh token: the client refreshes
+  its token at the server, which refreshes the Keycloak token behind it.
 
 ## Development Setup
 
@@ -227,7 +254,7 @@ python src/dataland_mcp.py --transport streamable-http --port 8001 --host 0.0.0.
 
 In `streamable-http` mode the server requires the OAuth configuration
 (`KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`, `MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`,
-`MCP_PUBLIC_BASE_URL`). To validate the full connector flow against a public client like Claude.ai,
+`MCP_PUBLIC_BASE_URL`, `MCP_JWT_SIGNING_KEY`). To validate the full connector flow against a public client like Claude.ai,
 expose the local server through a tunnel with a stable hostname (e.g. Cloudflare Tunnel or ngrok),
 set `MCP_PUBLIC_BASE_URL` to the tunnel URL, and register `<tunnel>/auth/callback` as a redirect URI
 in your dev Keycloak client. See `mcp_server/README.md` for container details.

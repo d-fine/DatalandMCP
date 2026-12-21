@@ -53,8 +53,20 @@ services:
       MCP_OAUTH_CLIENT_ID: ${MCP_OAUTH_CLIENT_ID:?MCP_OAUTH_CLIENT_ID is not set}
       MCP_OAUTH_CLIENT_SECRET: ${MCP_OAUTH_CLIENT_SECRET:?MCP_OAUTH_CLIENT_SECRET is not set}
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?MCP_PUBLIC_BASE_URL is not set}
+      MCP_JWT_SIGNING_KEY: ${MCP_JWT_SIGNING_KEY:?MCP_JWT_SIGNING_KEY is not set}
+      # Empty means the defaults of mcp_server/src/auth.py (Claude.ai, ChatGPT, localhost)
+      MCP_ALLOWED_REDIRECT_URIS: ${MCP_ALLOWED_REDIRECT_URIS:-}
+      # Encrypted OAuth state (registered clients, Keycloak tokens). Persistent, so a restart does not log out users.
+      FASTMCP_HOME: /data/fastmcp
       # Dataland environment whose backend is called with the user tokens (must match the Keycloak of KEYCLOAK_BASE_URL)
       DATALAND_BASE_URL: ${DATALAND_BASE_URL:-https://dataland.com}
+      # The API client generator (Java) runs at container start; give it most of the memory limit below
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+    volumes:
+      - mcp_oauth_state:/data/fastmcp
+    # /register and /authorize are reachable without login: cap what a flood of them can take from the VM
+    mem_limit: 2g
+    pids_limit: 512
     # Reachable only through the proxy, not published to the host
     expose:
       - "8001"
@@ -149,5 +161,6 @@ networks:
 
 volumes:
   letsencrypt:
+  mcp_oauth_state:
   grafana_data:
   alloy_data:

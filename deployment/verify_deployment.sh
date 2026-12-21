@@ -58,13 +58,21 @@ print_diagnostics() {
 # curl without -k: this also proves the certificate is valid (the proxy starts with a self-signed dummy certificate)
 fetch() { curl -fsS --max-time 10 "$base_url$1"; }
 health_is_up()          { local out; out="$(fetch /health)" && grep -q healthy <<< "$out"; }
-discovery_is_public()   { local out; out="$(fetch /.well-known/oauth-protected-resource)" && grep -q '"resource"' <<< "$out"; }
+discovery_is_public()   { local out; out="$(fetch /.well-known/oauth-protected-resource/mcp)" && grep -q '"resource"' <<< "$out"; }
 authserver_is_public()  { local out; out="$(fetch /.well-known/oauth-authorization-server)" && grep -q '"registration_endpoint"' <<< "$out"; }
 unauthenticated_is_401() {
   local headers
   headers="$(curl -sS --max-time 10 -o /dev/null -D - -X POST "$base_url/mcp" \
     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{}')" || return 1
   grep -qE '^HTTP/[0-9.]+ 401' <<< "$headers" && grep -qi '^www-authenticate:' <<< "$headers"
+}
+# A client with a callback URL outside the allow-list must not be able to register (protects against token theft)
+foreign_redirect_is_rejected() {
+  local out
+  out="$(curl -sS --max-time 10 -w '\n%{http_code}' -X POST "$base_url/register" \
+    -H 'Content-Type: application/json' \
+    -d '{"redirect_uris":["https://attacker.invalid/callback"],"token_endpoint_auth_method":"none"}')" || return 1
+  [[ "${out##*$'\n'}" == "400" ]] && grep -q '"invalid_redirect_uri"' <<< "$out"
 }
 http_redirects_to_https() {
   local out
@@ -99,6 +107,7 @@ wait_for "MCP server is healthy at <public url>/health over valid TLS" health_is
 wait_for "OAuth protected-resource metadata is publicly served" discovery_is_public
 wait_for "OAuth authorization-server metadata is publicly served" authserver_is_public
 wait_for "request without a token gets 401 + WWW-Authenticate" unauthenticated_is_401
+wait_for "registration with a foreign redirect URI is rejected" foreign_redirect_is_rejected
 wait_for "plain HTTP is redirected to HTTPS" http_redirects_to_https
 wait_for "all containers are running" containers_are_running
 wait_for "grafana is up" grafana_is_up
