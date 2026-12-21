@@ -58,11 +58,11 @@ class HostedServer:
         """A Keycloak access token as the realm would issue it."""
         return self.key_pair.create_token(subject=subject, issuer=REALM_URL, **kwargs)
 
-    def register(self, redirect_uri: str = CLAUDE_CALLBACK):
+    def register(self, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str):
         return self.client.post(
             "/register",
             json={
-                "redirect_uris": [redirect_uri],
+                "redirect_uris": [redirect_uri, *other_redirect_uris],
                 "client_name": "test connector",
                 "token_endpoint_auth_method": "none",
                 "grant_types": ["authorization_code", "refresh_token"],
@@ -84,9 +84,9 @@ class HostedServer:
             follow_redirects=False,
         )
 
-    def open_consent_page(self, redirect_uri: str = CLAUDE_CALLBACK) -> PendingLogin:
+    def open_consent_page(self, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str) -> PendingLogin:
         """Registers a client, starts the authorization and opens the consent page in the (test) browser."""
-        registered = self.register(redirect_uri)
+        registered = self.register(redirect_uri, *other_redirect_uris)
         assert registered.status_code == 201, registered.text
         client_id = registered.json()["client_id"]
 
@@ -117,12 +117,14 @@ class HostedServer:
             follow_redirects=False,
         )
 
-    def log_in(self, keycloak_access_token: str, redirect_uri: str = CLAUDE_CALLBACK) -> dict:
+    def log_in(
+        self, keycloak_access_token: str, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str
+    ) -> dict:
         """Runs registration, authorization, consent, the Keycloak callback and the token exchange.
 
         Returns the token response the MCP connector receives (plus its client_id).
         """
-        pending = self.open_consent_page(redirect_uri)
+        pending = self.open_consent_page(redirect_uri, *other_redirect_uris)
         client_id, verifier = pending.client_id, pending.code_verifier
 
         approved = self.approve(pending)
@@ -148,7 +150,10 @@ class HostedServer:
         )
         assert callback.status_code == 302, callback.text
         back_to_client = urlsplit(callback.headers["location"])
-        assert f"{back_to_client.scheme}://{back_to_client.netloc}{back_to_client.path}" == redirect_uri
+        # pydantic normalizes "http://host:port" to "http://host:port/"
+        assert f"{back_to_client.scheme}://{back_to_client.netloc}{back_to_client.path}".rstrip("/") == (
+            redirect_uri.rstrip("/")
+        )
         code = parse_qs(back_to_client.query)["code"][0]
 
         token_response = self.client.post(

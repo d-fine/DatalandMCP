@@ -130,8 +130,9 @@ Claude.ai / ChatGPT / coding assistants
 - **Client registration.** Anyone can register a client (`/register`, dynamic client registration), but only with a
   redirect URI from the allow-list `MCP_ALLOWED_REDIRECT_URIS` (default: Claude.ai, ChatGPT, `http://localhost:*`,
   `http://127.0.0.1:*`; see `mcp_server/src/auth.py`). Otherwise an attacker could register their own callback and
-  receive the login of a user who follows their link. Only `http`/`https` callbacks are supported (no custom schemes
-  such as `vscode://`). Every new client additionally needs the user's consent on a page of the server; the approval
+  receive the login of a user who follows their link. Redirect URIs outside the allow-list are left out of the
+  registration (clients such as VS Code register several and use the one that fits); a registration without any
+  allowed one is rejected. Only `http`/`https` callbacks are supported (no custom schemes such as `vscode://`). Every new client additionally needs the user's consent on a page of the server; the approval
   only counts if it comes from the browser that displayed the page.
 - **Rate limits.** nginx limits `/register`, `/authorize`, `/consent`, `/auth/callback` and `/token` per client IP
   (`inbound-proxy/config/nginx.conf`) and answers `429` above that. The OAuth state on disk is capped at 512 MB;

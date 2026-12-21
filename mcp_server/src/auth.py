@@ -18,12 +18,13 @@ Tokens:
 Redirect URIs:
     Anyone can register a client via ``/register``. Without restrictions, an attacker could register a client with
     their own callback URL and lure a logged-in user to ``/authorize``. Therefore only redirect URIs from an
-    allow-list (``MCP_ALLOWED_REDIRECT_URIS``) can be registered, and the user has to confirm every new client on a
-    consent page.
+    allow-list (``MCP_ALLOWED_REDIRECT_URIS``) are registered (others are left out), and the user has to confirm every
+    new client on a consent page.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Sequence
 from typing import NamedTuple
@@ -38,8 +39,11 @@ from key_value.aio.stores.disk import DiskStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import OAuthClientInformationFull
+from pydantic import AnyUrl
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
+
+logger = logging.getLogger("dataland_mcp.auth")
 
 #: Callback URLs of the supported MCP clients, used if MCP_ALLOWED_REDIRECT_URIS is not set.
 DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
@@ -169,13 +173,18 @@ def allowed_redirect_uris_from_env() -> list[str]:
 
 
 class KeycloakOAuthProxy(OAuthProxy):
-    """OAuthProxy that only accepts client registrations with allowed redirect URIs.
+    """OAuthProxy that only registers allowed redirect URIs.
 
     fastmcp's own ``allowed_client_redirect_uris`` is not sufficient: it only *adds* URIs a client may use besides the
     ones it registered (``None`` even allows every URI), its glob matching lets ``http://localhost:*`` match
-    ``http://localhost:1@evil.example/``, and every redirect URI can be registered. Here, registrations with a
-    redirect URI outside the policy are rejected and fastmcp's extra patterns are switched off, so a client can only
-    ever be redirected to one of its registered -- and therefore checked -- redirect URIs.
+    ``http://localhost:1@evil.example/``, and every redirect URI can be registered. Here, only the redirect URIs that
+    the policy allows are registered, and fastmcp's extra patterns are switched off, so a client can only ever be
+    redirected to one of its registered -- and therefore checked -- redirect URIs.
+
+    Redirect URIs outside the policy are left out of the registration rather than failing it: some clients register
+    several URIs at once, e.g. VS Code a loopback callback plus ``https://vscode.dev/redirect``, and use the one that
+    fits where they run. The registration response lists the URIs that were actually registered (RFC 7591, 3.2.1).
+    Only a registration without any allowed redirect URI is rejected.
 
     The consent page is hardened as well: fastmcp 2.13 only compares the CSRF token of the form with the one stored
     for the transaction, so an attacker who opened the consent page themselves could let a victim's browser submit
@@ -195,15 +204,34 @@ class KeycloakOAuthProxy(OAuthProxy):
                 return str(uri)
         return None
 
+    def _allowed_redirect_uris(self, client: OAuthClientInformationFull) -> tuple[list[AnyUrl], list[str]]:
+        """Splits the redirect URIs of a client into the allowed ones and the (string form of the) others."""
+        allowed: list[AnyUrl] = []
+        dropped: list[str] = []
+        for uri in client.redirect_uris or []:
+            if self._redirect_uri_policy.allows(str(uri)):
+                allowed.append(uri)
+            else:
+                dropped.append(str(uri))
+        return allowed, dropped
+
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if not client_info.redirect_uris:
             raise RegistrationError(error="invalid_redirect_uri", error_description="redirect_uris is required")
-        rejected = self._check_redirect_uris(client_info)
-        if rejected is not None:
+        allowed, dropped = self._allowed_redirect_uris(client_info)
+        if not allowed:
             raise RegistrationError(
                 error="invalid_redirect_uri",
-                error_description=f"The redirect URI '{rejected}' is not allowed for this server.",
+                error_description="None of the redirect URIs is allowed for this server: " + ", ".join(dropped),
             )
+        if dropped:
+            logger.info(
+                "Client %r registered without the redirect URI(s) that are not allowed: %s",
+                client_info.client_name,
+                ", ".join(dropped),
+            )
+            # The same object is returned to the client as registration response, so it shows what was registered
+            client_info.redirect_uris = allowed
         await super().register_client(client_info)
 
     async def _submit_consent(self, request: Request) -> RedirectResponse | HTMLResponse:

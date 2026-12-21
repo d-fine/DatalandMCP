@@ -109,18 +109,43 @@ def test_client_with_a_foreign_redirect_uri_cannot_register(keycloak_env):
     assert response.json()["error"] == "invalid_redirect_uri"
 
 
-def test_registration_with_one_foreign_redirect_uri_among_allowed_ones_is_rejected(keycloak_env):
+VSCODE_LOOPBACK = "http://127.0.0.1:33418"
+VSCODE_WEB = "https://vscode.dev/redirect"
+
+
+def test_client_with_allowed_and_other_redirect_uris_is_registered_with_the_allowed_ones_only(keycloak_env):
+    """VS Code registers its loopback callback and https://vscode.dev/redirect in one registration."""
     with hosted_server() as server:
-        response = server.client.post(
-            "/register",
-            json={
-                "redirect_uris": [CLAUDE_CALLBACK, "https://evil.example/callback"],
-                "token_endpoint_auth_method": "none",
-            },
-        )
+        response = server.register(VSCODE_LOOPBACK, VSCODE_WEB)
+
+    assert response.status_code == 201, response.text
+    assert [uri.rstrip("/") for uri in response.json()["redirect_uris"]] == [VSCODE_LOOPBACK]
+
+
+def test_left_out_redirect_uri_cannot_be_used(keycloak_env):
+    with hosted_server() as server:
+        client_id = server.register(VSCODE_LOOPBACK, "https://evil.example/callback").json()["client_id"]
+
+        response = server.authorize(client_id, "https://evil.example/callback", "x" * 43)
+
+    assert response.status_code == 400
+    assert "evil.example" not in response.headers.get("location", "")
+
+
+def test_client_registered_with_several_redirect_uris_can_log_in_with_the_allowed_one(keycloak_env):
+    with hosted_server() as server:
+        tokens = server.log_in(server.keycloak_token(), VSCODE_LOOPBACK, VSCODE_WEB)
+
+    assert tokens["access_token"]
+
+
+def test_registration_without_any_allowed_redirect_uri_names_the_rejected_ones(keycloak_env):
+    with hosted_server() as server:
+        response = server.register("https://evil.example/a", "https://evil.example/b")
 
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_redirect_uri"
+    assert "https://evil.example/a" in response.json()["error_description"]
 
 
 def test_registration_with_glob_bypass_is_rejected(keycloak_env):
