@@ -81,7 +81,7 @@ and data requests are always your own.
 | `Get_Portfolio_Companies` | Lists the companies of a portfolio (by name or id) with the frameworks and reporting periods available for each. |
 | `My_Data_Requests` | Lists the data requests you made, newest change first. Optional state filter (e.g. `Open`). |
 | `Dataset_QA_Status` | Shows the datasets of a company visible to you with their QA status (Pending / Accepted / Rejected). The report tools only return accepted data. |
-| `Whoami` | Shows which Dataland user you are logged in as: username, name, email, roles, when the login expires and which Dataland environment is queried. Never shows the token. |
+| `Whoami` | Shows which Dataland user you are logged in as: username, name, email, roles, when the login expires, which Dataland environment is queried and the pseudonym of the user in the server logs. Never shows the token. |
 
 Example prompts: *"Which portfolios do I have, and which of the companies in 'Energy' have SFDR data for 2024?"*,
 *"Show me the Scope 1 emissions of BASF SE for 2024"*, *"Are there any of my data requests still open?"*, *"Who am I logged in as and what roles do I have?"*
@@ -113,7 +113,7 @@ Claude.ai / ChatGPT / coding assistants
 - **dataland-mcp** runs the OAuth proxy (see [Security](#security)) and calls the backend with the Keycloak access
   token of the logged-in user. There is **no shared API key** in hosted mode. The image contains the Dataland API
   clients, generated at build time (see [Deployment](#deployment-cd)); it runs as an unprivileged user and is limited
-  to 1 GB of memory. Every tool call is logged (tool, user id, outcome, duration; never tokens or results).
+  to 1 GB of memory. Every tool call is logged (tool, pseudonymous user, outcome, duration; never tokens or results).
 - **alloy → loki → grafana** is the logging stack, modelled on the one of the Dataland repository (see
   [Logging](#logging)).
 
@@ -183,6 +183,12 @@ and `status` end up as Loki labels.
 
 The health check only records the health of the containers; Docker does not restart unhealthy containers.
 
+Because the logs are kept for a year, the MCP server never logs Keycloak user ids, names or email addresses. A tool call
+is logged with a pseudonym (`user=u-…`, a keyed hash of the user id, see `log_pseudonym` in
+`mcp_server/src/server_utils.py`). It stays the same for a user, so their calls can be followed, but it can only be
+linked to an account with `MCP_JWT_SIGNING_KEY`. A user can look up their own pseudonym with the `Whoami` tool
+(`logPseudonym`), e.g. when asking for support. The nginx access log contains the client IP address, as in Dataland.
+
 Grafana is **not** exposed to the internet. Like in Dataland it is reachable through the admin proxy on port 6789 of
 the VM, which only listens on `127.0.0.1`. Open an SSH tunnel and browse to it, then log in with `GRAFANA_ADMIN` /
 `GRAFANA_PASSWORD`:
@@ -202,7 +208,7 @@ The Loki datasource and the "Error Logs" dashboard are provisioned. Useful queri
 {container="proxy"}                              # nginx access log (JSON)
 {container="proxy", level="error"}               # 5xx responses
 {container="dataland-mcp", level="error"}       # MCP server errors
-{container="dataland-mcp"} |= "tool="            # tool calls (tool, user id, outcome, duration)
+{container="dataland-mcp"} |= "tool="            # tool calls (tool, user pseudonym, outcome, duration)
 {job="health_check", level="error"}              # unhealthy containers
 ```
 

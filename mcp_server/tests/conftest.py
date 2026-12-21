@@ -11,6 +11,8 @@ import fastmcp
 import pytest
 from fastmcp import Client
 
+import server_utils
+
 KEYCLOAK_ENV = {
     "KEYCLOAK_BASE_URL": "https://dataland.example/keycloak",
     "KEYCLOAK_REALM": "datalandsecurity",
@@ -25,6 +27,8 @@ KEYCLOAK_ENV = {
 def _production_environment(monkeypatch):
     """Tests run against the default Dataland environment unless they configure another one."""
     monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
+    # The key of the log pseudonyms is derived from MCP_JWT_SIGNING_KEY of the test
+    server_utils._pseudonym_key.cache_clear()
 
 
 @pytest.fixture

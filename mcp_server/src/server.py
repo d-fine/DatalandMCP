@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from dataland_client import DatalandClient, build_client_from_token
-from server_utils import MAX_SEARCH_RESULTS, DatalandMCPUtils, describe_caller
+from server_utils import MAX_SEARCH_RESULTS, DatalandMCPUtils, describe_caller, log_pseudonym
 
 logger = logging.getLogger("dataland_mcp.tools")
 
@@ -211,7 +211,8 @@ class DatalandMCPServer:
         """
         started = time.monotonic()
         access_token = get_access_token()
-        user = (getattr(access_token, "claims", None) or {}).get("sub") if access_token is not None else "local"
+        # Never the Keycloak user id itself: the logs are kept for a year
+        user = log_pseudonym(access_token)
         outcome = "ok"
         try:
             utils = DatalandMCPUtils(self._client_for(access_token))
@@ -347,8 +348,9 @@ class DatalandMCPServer:
         async def whoami() -> dict[str, Any]:
             """Shows which Dataland user the MCP connector is logged in as: username, name, email, user id and the
             Dataland roles (e.g. ROLE_USER, ROLE_ADMIN) that decide what the other tools may return, plus when the
-            login expires and which Dataland environment is queried. Use it to answer "who am I logged in as" or to
-            explain why a tool shows or hides some data."""
+            login expires, which Dataland environment is queried and the pseudonym under which the user's tool calls
+            appear in the server logs. Use it to answer "who am I logged in as" or to explain why a tool shows or hides
+            some data."""
             return describe_caller(get_access_token())
 
     def _register_report_tool(self, report: ReportTool) -> None:

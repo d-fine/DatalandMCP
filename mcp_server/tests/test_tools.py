@@ -2,6 +2,7 @@
 (server.py)."""
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
@@ -24,7 +25,7 @@ import server
 import server_utils
 from dataland_client import DatalandClient
 from server import REPORT_TOOLS, DatalandMCPServer
-from server_utils import DatalandMCPUtils, construct_company_url, describe_caller, parse_framework
+from server_utils import DatalandMCPUtils, construct_company_url, describe_caller, log_pseudonym, parse_framework
 
 from .conftest import call_tool, error_text
 
@@ -586,7 +587,42 @@ def test_whoami_describes_the_caller_from_the_token_claims(monkeypatch):
         "tokenIssuer": "https://clone.dataland.com/keycloak/realms/datalandsecurity",
         "tokenExpiresAt": "2023-11-14T22:13:20+00:00",
         "datalandUrl": "https://clone.dataland.com",
+        "logPseudonym": log_pseudonym(token),
     }
+
+
+# --- log pseudonyms --------------------------------------------------------------------------------------------------
+
+
+def _token_of(subject):
+    return NS(token="t", claims={"sub": subject}, expires_at=None)
+
+
+def test_log_pseudonym_is_stable_per_user_and_differs_between_users(monkeypatch):
+    monkeypatch.setenv("MCP_JWT_SIGNING_KEY", "k" * 40)
+
+    alice = log_pseudonym(_token_of("alice-id"))
+
+    assert re.fullmatch(r"u-[0-9a-f]{16}", alice)
+    assert log_pseudonym(_token_of("alice-id")) == alice
+    assert log_pseudonym(_token_of("bob-id")) != alice
+
+
+def test_log_pseudonym_cannot_be_computed_from_the_user_id_alone(monkeypatch):
+    """Whoever knows all user ids (e.g. from Keycloak) but not the key cannot map the logs to users."""
+    subject = "8f0c1b3e-1111-4222-8333-944455556666"
+    monkeypatch.setenv("MCP_JWT_SIGNING_KEY", "k" * 40)
+    with_key = log_pseudonym(_token_of(subject))
+    server_utils._pseudonym_key.cache_clear()
+    monkeypatch.setenv("MCP_JWT_SIGNING_KEY", "other" * 8)
+
+    assert log_pseudonym(_token_of(subject)) != with_key
+    assert with_key[2:] not in hashlib.sha256(subject.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("token", "expected"), [(None, "local"), (NS(token="t", claims={}), "unknown")])
+def test_log_pseudonym_without_user(token, expected):
+    assert log_pseudonym(token) == expected
 
 
 def test_whoami_never_leaks_the_token():

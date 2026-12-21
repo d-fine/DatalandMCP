@@ -326,6 +326,22 @@ def test_tool_call_reaches_the_backend_with_the_keycloak_token_of_the_caller(hos
     assert seen == [alice_keycloak, bob_keycloak]
 
 
+def test_tool_calls_are_logged_with_a_pseudonym_instead_of_the_user_id(hosted_app, caplog):
+    caplog.set_level("INFO")  # the level of the deployment: nothing (also not fastmcp, mcp, ...) may log the user id
+    subject = "8f0c1b3e-1111-4222-8333-944455556666"
+    access_token = hosted_app.log_in(hosted_app.keycloak_token(subject=subject))["access_token"]
+
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils([])):
+        hosted_app.call_tool(access_token, "Company_Available_Reports", {"company_name": "BASF SE"})
+    whoami = json.dumps(hosted_app.call_tool(access_token, "Whoami", {}))
+
+    tool_log = [record.getMessage() for record in caplog.records if record.name == "dataland_mcp.tools"]
+    assert any("tool=Company_Available_Reports user=u-" in line for line in tool_log), tool_log
+    assert subject not in caplog.text
+    pseudonym = tool_log[-1].split("user=")[1].split()[0]
+    assert pseudonym in whoami  # the user can tell support how they appear in the logs
+
+
 def test_whoami_shows_the_keycloak_user(hosted_app):
     keycloak_token = hosted_app.key_pair.create_token(
         subject="user-id-1",

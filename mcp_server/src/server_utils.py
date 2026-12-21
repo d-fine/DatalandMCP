@@ -7,8 +7,13 @@ the model what to do next.
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -96,6 +101,30 @@ def _as_json_data(value: Any) -> Any:
     return to_dict() if callable(to_dict) else value
 
 
+@functools.cache
+def _pseudonym_key() -> bytes:
+    """Key of the log pseudonyms, derived from MCP_JWT_SIGNING_KEY (random per process if that is not set)."""
+    secret = os.getenv("MCP_JWT_SIGNING_KEY") or secrets.token_hex(32)
+    return hmac.new(secret.encode(), b"dataland-mcp log pseudonyms", hashlib.sha256).digest()
+
+
+def log_pseudonym(access_token: Any) -> str:
+    """How the caller appears in the logs: a keyed hash of the Keycloak user id instead of the id itself.
+
+    The same user always gets the same pseudonym (as long as MCP_JWT_SIGNING_KEY is not changed), so the logs of one
+    user can still be followed. Without the key, the pseudonym cannot be linked to a Dataland account, not even by
+    someone who knows all user ids. Users can look up their own pseudonym with the Whoami tool, e.g. for support.
+
+    :return: "local" in stdio mode (no user token), otherwise "u-" plus 16 hex characters.
+    """
+    if access_token is None:
+        return "local"
+    subject = (getattr(access_token, "claims", None) or {}).get("sub")
+    if not subject:
+        return "unknown"
+    return "u-" + hmac.new(_pseudonym_key(), str(subject).encode(), hashlib.sha256).hexdigest()[:16]
+
+
 def describe_caller(access_token: Any) -> dict[str, Any]:
     """Describes the logged-in user from the claims of the verified Keycloak access token.
 
@@ -121,6 +150,8 @@ def describe_caller(access_token: Any) -> dict[str, Any]:
         "tokenIssuer": claims.get("iss"),
         "tokenExpiresAt": datetime.fromtimestamp(int(expires_at), tz=UTC).isoformat() if expires_at else None,
         "datalandUrl": get_dataland_base_url(),
+        # How this user's tool calls appear in the server logs (for support)
+        "logPseudonym": log_pseudonym(access_token),
     }
 
 

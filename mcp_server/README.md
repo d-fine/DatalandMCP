@@ -59,7 +59,8 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 | `DATALAND_BASE_URL` | `https://dataland.com` | Dataland environment whose backend is called (optional; must match the Keycloak of `KEYCLOAK_BASE_URL`) |
 
 For local development over `stdio`, set `DATALAND_API_KEY` instead; all calls then use this key. `LOG_LEVEL`
-(default `INFO`) sets the log level.
+(default `INFO`) sets the log level. Do not use `DEBUG` in the deployment: the MCP libraries then log whole requests and
+responses, including personal data of the users.
 
 ### Alternative: direct Docker commands (server only, without proxy and logging)
 
