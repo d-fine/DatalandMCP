@@ -103,7 +103,7 @@ Claude.ai / ChatGPT / coding assistants
                                    |  OAuth proxy                                ▲
                                    └────────────►  Keycloak (https://dataland.com/keycloak, realm datalandsecurity)
 
-   container logs ──► alloy ──► loki ──► admin-proxy (127.0.0.1:6789 only) ──► grafana
+   container logs ──► docker-socket-proxy ──► alloy ──► loki ──► admin-proxy (127.0.0.1:6789 only) ──► grafana
 ```
 
 - **nginx** (`inbound-proxy/`, modelled on `dataland-inbound-proxy` of the Dataland repository) terminates TLS
@@ -128,12 +128,18 @@ Claude.ai / ChatGPT / coding assistants
   token exchange for this server. It is not the "token passthrough" the MCP authorization spec forbids, because the
   token the client presents is issued for this server and is never forwarded.
 - **Client registration.** Anyone can register a client (`/register`, dynamic client registration), but only with a
-  redirect URI from the allow-list `MCP_ALLOWED_REDIRECT_URIS` (default: Claude.ai, ChatGPT, `http://localhost:*`,
-  `http://127.0.0.1:*`; see `mcp_server/src/auth.py`). Otherwise an attacker could register their own callback and
-  receive the login of a user who follows their link. Redirect URIs outside the allow-list are left out of the
-  registration (clients such as VS Code register several and use the one that fits); a registration without any
-  allowed one is rejected. Only `http`/`https` callbacks are supported (no custom schemes such as `vscode://`). Every new client additionally needs the user's consent on a page of the server; the approval
-  only counts if it comes from the browser that displayed the page.
+  redirect URI from the allow-list `MCP_ALLOWED_REDIRECT_URIS` (default: Claude.ai, ChatGPT, VS Code
+  (`https://vscode.dev/redirect`), `http://localhost:*`, `http://127.0.0.1:*`; see `mcp_server/src/auth.py`).
+  Otherwise an attacker could register their own callback and receive the login of a user who follows their link.
+  Redirect URIs outside the allow-list are left out of the registration (clients register several and use the one
+  that fits); a registration without any allowed one is rejected. Only `http`/`https` callbacks are supported (no
+  custom schemes such as `vscode://`). Every new client additionally needs the user's consent on a page of the
+  server; the approval only counts if it comes from the browser that displayed the page.
+- **Docker socket.** Only `docker-socket-proxy` has the docker socket. Mounting it read-only would not help (the
+  Docker API stays fully usable, i.e. root on the host), so the proxy passes on only the read requests alloy needs:
+  list containers and networks, inspect a container, read its logs. Everything else (exec, create, stop, file access,
+  images, ...) gets `403`. Inspecting a container shows its environment variables, so a compromised alloy could read
+  the secrets of the containers, but it cannot take over the host.
 - **Rate limits.** nginx limits `/register`, `/authorize`, `/consent`, `/auth/callback` and `/token` per client IP
   (`inbound-proxy/config/nginx.conf`) and answers `429` above that. The OAuth state on disk is capped at 512 MB;
   above that the oldest entries are evicted.
@@ -147,7 +153,9 @@ Claude.ai / ChatGPT / coding assistants
 - runs shellcheck, the certificate tests of the proxy and validates the compose file,
 - starts the MCP image behind the proxy image and checks health, OAuth discovery, the 401, the redirect allow-list and
   that responses are streamed, not buffered (`ci/smoke_test_stack.sh`),
-- builds all six images, using the GitHub Actions build cache. Images are only **pushed** from `main`.
+- starts docker-socket-proxy, alloy and loki and checks that container logs arrive in loki, that the socket proxy
+  refuses everything else and that loki's retention is on (`ci/smoke_test_logging.sh`),
+- builds all seven images, using the GitHub Actions build cache. Images are only **pushed** from `main`.
 
 `.github/workflows/CD.yml` runs on every push to `main` (and manually). It runs the CI workflow, deploys the stack with
 `deployment/deployment.sh` and then runs `deployment/verify_deployment.sh` (the checks of the smoke test against the
@@ -175,9 +183,10 @@ The Keycloak client must be a **confidential** client with the standard flow and
 
 ### Logging
 
-Alloy collects the docker logs of all containers (via the docker socket, mounted read-only) and the output of the
-host's container health check (`health-check/`, a systemd service installed by the deployment), normalizes
-`level`/`status`, and pushes everything to Loki (retention 1 year). Other host logs (`/var/log`, e.g. `auth.log`) are
+Alloy collects the docker logs of all containers (through `docker-socket-proxy`, see [Security](#security)) and the
+output of the host's container health check (`health-check/`, a systemd service installed by the deployment),
+normalizes `level`/`status`, and pushes everything to Loki. Loki's compactor deletes logs after 1 year
+(`retention_period` with `retention_enabled` in `loki/config/loki-config.yaml`). Other host logs (`/var/log`, e.g. `auth.log`) are
 deliberately not collected. Because the nginx access log is JSON, its `level` (info / warn for 4xx / error for 5xx)
 and `status` end up as Loki labels.
 

@@ -38,8 +38,10 @@ loki.process "extract_container_label" {
 // docker container logs
 // ---------------------------------------------------------------------------------------------------------------------
 
+// The Docker API is only reachable through docker-socket-proxy, which allows nothing but listing containers and
+// reading their logs (alloy has no access to the docker socket itself)
 discovery.docker "containers" {
-    host = "unix:///var/run/docker.sock"
+    host = "tcp://docker-socket-proxy:2375"
 }
 
 discovery.relabel "default" {
@@ -65,7 +67,7 @@ discovery.relabel "default" {
 }
 
 loki.source.docker "default" {
-    host       = "unix:///var/run/docker.sock"
+    host       = "tcp://docker-socket-proxy:2375"
     targets    = discovery.relabel.default.output
     forward_to = [loki.process.normalize_levels.receiver]
 }

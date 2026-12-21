@@ -3,6 +3,7 @@
 #   proxy         nginx reverse proxy (TLS via Let's Encrypt, the only service reachable from the internet)
 #   dataland-mcp  the MCP server (streamable-http, per-user Keycloak OAuth)
 #   alloy         collects the docker container logs (and the container health check log) and ships them to loki
+#   docker-socket-proxy  the only service with the docker socket; gives alloy read-only access to container logs
 #   loki          log storage
 #   admin-proxy   nginx in front of the admin tools (grafana); bound to 127.0.0.1:6789 only, like in Dataland:
 #                 ssh -L 6789:localhost:6789 ubuntu@<host>   ->   http://dataland-admin:6789/grafana
@@ -140,16 +141,32 @@ services:
     expose:
       - "8080"
     volumes:
-      # Read-only: alloy only lists the containers and reads their logs
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # No docker socket: alloy reads the container list and logs through docker-socket-proxy
       - alloy_data:/var/lib/alloy/data
       # Output of the host's container health check service (see health-check/); the rest of the host's /var/log
       # (auth.log, ...) is deliberately not collected
       - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log:ro
     depends_on:
       - loki
+      - docker-socket-proxy
     networks:
       - loki
+      - docker-api
+    logging:
+      <<: *loki-logging
+
+  # The only container with the docker socket. A ":ro" mount does not restrict the Docker API (whoever can talk to
+  # the socket is root on the host), so this proxy passes on only the read requests alloy needs (see its nginx.conf)
+  docker-socket-proxy:
+    image: ghcr.io/d-fine/datalandmcp-docker-socket-proxy:${DATALAND_MCP_TAG}
+    container_name: docker-socket-proxy
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "2375"
+    networks:
+      - docker-api
     logging:
       <<: *loki-logging
 
@@ -158,6 +175,9 @@ networks:
   internal:
   loki:
   grafana:
+  # alloy <-> docker-socket-proxy only, no route to the outside
+  docker-api:
+    internal: true
 
 volumes:
   letsencrypt:

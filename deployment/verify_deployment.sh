@@ -68,7 +68,7 @@ http_redirects_to_https() {
 remote() { ssh "$ssh_target" "$@"; }
 containers_are_running() {
   local name state
-  for name in proxy dataland-mcp loki alloy grafana admin-proxy; do
+  for name in proxy dataland-mcp loki alloy grafana admin-proxy docker-socket-proxy; do
     state="$(remote "sudo docker inspect -f '{{.State.Running}}' $name")" || return 1
     [[ "$state" == "true" ]] || return 1
   done
