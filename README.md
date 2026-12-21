@@ -170,8 +170,7 @@ Server prerequisites: Ubuntu VM with Docker (compose plugin), `rsync` and `logro
 the VM.
 
 The Keycloak client must be a **confidential** client with the standard flow and PKCE (`S256`) and the redirect URI
-`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token. Enable **Consent required**
-on the client, so that Keycloak also asks the user before it logs them in to the MCP server.
+`https://mcp.dataland.com/auth/callback`. The realm roles must be part of the access token.
 
 ### Logging
 
