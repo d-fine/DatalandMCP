@@ -2,7 +2,8 @@
 #
 #   proxy         nginx reverse proxy (TLS via Let's Encrypt, the only service reachable from the internet)
 #   dataland-mcp  the MCP server (streamable-http, per-user Keycloak OAuth)
-#   alloy         collects the docker container logs and ships them to loki
+#   alloy         collects the docker container logs (and the container health check log) and ships them to loki
+#   docker-socket-proxy  the only service with the docker socket; gives alloy read-only access to container logs
 #   loki          log storage
 #   admin-proxy   nginx in front of the admin tools (grafana); bound to 127.0.0.1:6789 only, like in Dataland:
 #                 ssh -L 6789:localhost:6789 ubuntu@<host>   ->   http://dataland-admin:6789/grafana
@@ -53,18 +54,27 @@ services:
       MCP_OAUTH_CLIENT_ID: ${MCP_OAUTH_CLIENT_ID:?MCP_OAUTH_CLIENT_ID is not set}
       MCP_OAUTH_CLIENT_SECRET: ${MCP_OAUTH_CLIENT_SECRET:?MCP_OAUTH_CLIENT_SECRET is not set}
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?MCP_PUBLIC_BASE_URL is not set}
+      MCP_JWT_SIGNING_KEY: ${MCP_JWT_SIGNING_KEY:?MCP_JWT_SIGNING_KEY is not set}
+      # Empty means the defaults of mcp_server/src/auth.py (Claude.ai, ChatGPT, localhost)
+      MCP_ALLOWED_REDIRECT_URIS: ${MCP_ALLOWED_REDIRECT_URIS:-}
+      # Encrypted OAuth state (registered clients, Keycloak tokens). Persistent, so a restart does not log out users.
+      FASTMCP_HOME: /data/fastmcp
       # Dataland environment whose backend is called with the user tokens (must match the Keycloak of KEYCLOAK_BASE_URL)
       DATALAND_BASE_URL: ${DATALAND_BASE_URL:-https://dataland.com}
+    volumes:
+      - mcp_oauth_state:/data/fastmcp
+    # /register and /authorize are reachable without login: cap what a flood of them can take from the VM
+    mem_limit: 1g
+    pids_limit: 256
     # Reachable only through the proxy, not published to the host
     expose:
       - "8001"
     healthcheck:
-      test: ["CMD", "/app/healthcheck.sh"]
+      test: ["CMD", "python", "/app/healthcheck.py"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # On start the container generates the API clients and installs its dependencies
-      start_period: 300s
+      start_period: 30s
     networks:
       - internal
     logging:
@@ -111,10 +121,12 @@ services:
     expose:
       - "3100"
     healthcheck:
-      test: ["CMD", "/usr/bin/loki", "-config.file=/etc/loki/loki-config.yaml", "-verify-config"]
+      # Ready = ingester joined and accepting writes (the image has no shell; wget comes from a static busybox)
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://localhost:3100/ready"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
     volumes:
       - ${LOKI_VOLUME:?LOKI_VOLUME is not set}:/loki
     networks:
@@ -129,15 +141,32 @@ services:
     expose:
       - "8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # No docker socket: alloy reads the container list and logs through docker-socket-proxy
       - alloy_data:/var/lib/alloy/data
-      - /var/log:/var/log
-      # Output of the host's container health check service (see health-check/)
-      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log
+      # Output of the host's container health check service (see health-check/); the rest of the host's /var/log
+      # (auth.log, ...) is deliberately not collected
+      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log:ro
     depends_on:
       - loki
+      - docker-socket-proxy
     networks:
       - loki
+      - docker-api
+    logging:
+      <<: *loki-logging
+
+  # The only container with the docker socket. A ":ro" mount does not restrict the Docker API (whoever can talk to
+  # the socket is root on the host), so this proxy passes on only the read requests alloy needs (see its nginx.conf)
+  docker-socket-proxy:
+    image: ghcr.io/d-fine/datalandmcp-docker-socket-proxy:${DATALAND_MCP_TAG}
+    container_name: docker-socket-proxy
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "2375"
+    networks:
+      - docker-api
     logging:
       <<: *loki-logging
 
@@ -146,8 +175,12 @@ networks:
   internal:
   loki:
   grafana:
+  # alloy <-> docker-socket-proxy only, no route to the outside
+  docker-api:
+    internal: true
 
 volumes:
   letsencrypt:
+  mcp_oauth_state:
   grafana_data:
   alloy_data:

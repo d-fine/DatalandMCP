@@ -3,13 +3,13 @@
 # secret and is therefore masked by GitHub anyway, the checks only print what they check and whether it passed.
 #
 # Required environment variables: MCP_PUBLIC_BASE_URL, OTC_HOST, OTC_USER
-# Optional: WAIT_SECONDS (total time for ALL checks together, default 900; the MCP container generates its API
-#           clients on every start)
+# Optional: WAIT_SECONDS (total time for ALL checks together, default 300; includes the Let's Encrypt certificate
+#           request of a fresh proxy)
 set -uo pipefail
 set +x
 
 base_url="${MCP_PUBLIC_BASE_URL%/}"
-wait_seconds="${WAIT_SECONDS:-900}"
+wait_seconds="${WAIT_SECONDS:-300}"
 ssh_target="${OTC_USER}@${OTC_HOST}"
 failures=0
 
@@ -54,18 +54,12 @@ print_diagnostics() {
   echo "============================================="
 }
 
-# Capture the output first and grep afterwards: "cmd | grep -q" under pipefail fails spuriously with SIGPIPE.
-# curl without -k: this also proves the certificate is valid (the proxy starts with a self-signed dummy certificate)
-fetch() { curl -fsS --max-time 10 "$base_url$1"; }
-health_is_up()          { local out; out="$(fetch /health)" && grep -q healthy <<< "$out"; }
-discovery_is_public()   { local out; out="$(fetch /.well-known/oauth-protected-resource)" && grep -q '"resource"' <<< "$out"; }
-authserver_is_public()  { local out; out="$(fetch /.well-known/oauth-authorization-server)" && grep -q '"registration_endpoint"' <<< "$out"; }
-unauthenticated_is_401() {
-  local headers
-  headers="$(curl -sS --max-time 10 -o /dev/null -D - -X POST "$base_url/mcp" \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{}')" || return 1
-  grep -qE '^HTTP/[0-9.]+ 401' <<< "$headers" && grep -qi '^www-authenticate:' <<< "$headers"
-}
+# The checks of the public endpoints (shared with the CI smoke test). curl runs without -k: this also proves that
+# the certificate is valid (the proxy starts with a self-signed dummy certificate).
+curl_options=()
+# shellcheck source=deployment/checks.sh
+source "$(dirname "$0")/checks.sh"
+
 http_redirects_to_https() {
   local out
   out="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' "http://${base_url#*://}/health")" \
@@ -74,7 +68,7 @@ http_redirects_to_https() {
 remote() { ssh "$ssh_target" "$@"; }
 containers_are_running() {
   local name state
-  for name in proxy dataland-mcp loki alloy grafana admin-proxy; do
+  for name in proxy dataland-mcp loki alloy grafana admin-proxy docker-socket-proxy; do
     state="$(remote "sudo docker inspect -f '{{.State.Running}}' $name")" || return 1
     [[ "$state" == "true" ]] || return 1
   done
@@ -99,6 +93,8 @@ wait_for "MCP server is healthy at <public url>/health over valid TLS" health_is
 wait_for "OAuth protected-resource metadata is publicly served" discovery_is_public
 wait_for "OAuth authorization-server metadata is publicly served" authserver_is_public
 wait_for "request without a token gets 401 + WWW-Authenticate" unauthenticated_is_401
+wait_for "registration with a foreign redirect URI is rejected" foreign_redirect_is_rejected
+wait_for "responses are streamed through the proxy, not buffered" streaming_is_not_buffered
 wait_for "plain HTTP is redirected to HTTPS" http_redirects_to_https
 wait_for "all containers are running" containers_are_running
 wait_for "grafana is up" grafana_is_up

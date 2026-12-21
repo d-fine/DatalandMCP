@@ -1,0 +1,4 @@
+# Everything in this repository runs on Linux (containers, the Ubuntu VM): shell scripts, systemd units, nginx
+# templates and configs, the alloy config, Python. Always check text files out with LF, also on Windows. Git detects
+# binary files itself and leaves them alone.
+* text=auto eol=lf

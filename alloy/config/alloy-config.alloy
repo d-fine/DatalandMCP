@@ -1,21 +1,4 @@
 // ---------------------------------------------------------------------------------------------------------------------
-// var logs
-// ---------------------------------------------------------------------------------------------------------------------
-
-local.file_match "system" {
-	path_targets = [{
-		__address__ = "loki:3100",
-		__path__    = "/var/log/*log",
-		job         = "varlogs",
-	}]
-}
-
-loki.source.file "system" {
-	targets               = local.file_match.system.targets
-	forward_to            = [loki.process.normalize_levels.receiver]
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // health check logs
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -55,17 +38,15 @@ loki.process "extract_container_label" {
 // docker container logs
 // ---------------------------------------------------------------------------------------------------------------------
 
+// The Docker API is only reachable through docker-socket-proxy, which allows nothing but listing containers and
+// reading their logs (alloy has no access to the docker socket itself)
 discovery.docker "containers" {
-    host = "unix:///var/run/docker.sock"
+    host = "tcp://docker-socket-proxy:2375"
 }
 
 discovery.relabel "default" {
     targets = discovery.docker.containers.targets
 
-    rule {
-      action = "labelmap"
-      regex = "__meta_docker_container_label_([^_]+)"
-    }
     rule {
         action = "replace"
         source_labels = ["__meta_docker_container_name"]
@@ -86,7 +67,7 @@ discovery.relabel "default" {
 }
 
 loki.source.docker "default" {
-    host       = "unix:///var/run/docker.sock"
+    host       = "tcp://docker-socket-proxy:2375"
     targets    = discovery.relabel.default.output
     forward_to = [loki.process.normalize_levels.receiver]
 }
@@ -108,11 +89,6 @@ loki.process "normalize_levels" {
         expression = "level=(?P<level_unquoted>[a-zA-Z]+)"
     }
 
-    // Pattern 3: level with backticks
-    stage.regex {
-        expression = "level=`(?P<level_backtick>[^`]+)`"
-    }
-
     // Pattern 4: Standalone uppercase levels
     stage.regex {
         expression = "\\b(?P<standalone_level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|PANIC)\\b"
@@ -126,7 +102,7 @@ loki.process "normalize_levels" {
     // Combine all possible matches and normalize
     stage.template {
         source = "normalized_level"
-        template = "{{ or .level_quoted .level_unquoted .level_backtick .level_json .standalone_level | ToLower }}"
+        template = "{{ or .level_quoted .level_unquoted .level_json .standalone_level | ToLower }}"
     }
 
     // Only set label if we found a value
@@ -168,36 +144,6 @@ loki.process "extract_status" {
     stage.labels {
         values = {
             status = "extracted_status",
-        }
-    }
-
-    forward_to = [loki.process.extract_httpstatus.receiver]
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Extract httpStatus field
-// ---------------------------------------------------------------------------------------------------------------------
-
-loki.process "extract_httpstatus" {
-    // Pattern 1: httpStatus="value"
-    stage.regex {
-        expression = "httpStatus=\"(?P<httpstatus_quoted>[^\"]+)\""
-    }
-
-    // Pattern 2: httpStatus=value (unquoted)
-    stage.regex {
-        expression = "httpStatus=(?P<httpstatus_unquoted>[0-9]+)"
-    }
-
-    // Combine matches
-    stage.template {
-        source = "extracted_httpStatus"
-        template = "{{ or .httpstatus_quoted .httpstatus_unquoted }}"
-    }
-
-    stage.labels {
-        values = {
-            httpStatus = "extracted_httpStatus",
         }
     }
 

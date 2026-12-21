@@ -1,22 +1,25 @@
-"""Tests for the per-user token forwarding (server.py, dataland_client.py, dataland_mcp.py)."""
+"""Tests for the per-user Dataland clients: which token reaches the Dataland API (server.py, dataland_client.py,
+dataland_mcp.py)."""
 
 import asyncio
 import json
-from types import SimpleNamespace
+import socket
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
-from starlette.testclient import TestClient
+import urllib3
 
 import dataland_client
 import dataland_mcp
 import server
-from auth import build_keycloak_auth
 from dataland_client import DatalandClient, build_client_from_token
 from server import DatalandMCPServer
 
-REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
+from .conftest import call_tool, error_text
+from .oauth_flow import INITIALIZE, MCP_HEADERS, REALM_URL, hosted_server
+
 EXPECTED_TOOLS = {
     # reports
     "Company_Available_Reports",
@@ -37,12 +40,6 @@ EXPECTED_TOOLS = {
 }
 
 
-def _as_request_of(token: str | None):
-    """Pretends that the current request was authenticated with the given access token."""
-    access_token = SimpleNamespace(token=token) if token is not None else None
-    return patch.object(server, "get_access_token", return_value=access_token)
-
-
 # --- building the client ---------------------------------------------------------------------------------------------
 
 
@@ -53,72 +50,157 @@ def test_client_is_built_from_the_given_token():
     assert client.dataland_url == "https://dataland.com"
 
 
-def test_every_generated_client_authenticates_with_the_token_as_bearer_token():
+@pytest.mark.parametrize(
+    ("api_client", "host"),
+    [
+        ("backend_client", "https://dataland.com/api"),
+        ("users_client", "https://dataland.com/users"),
+        ("data_sourcing_client", "https://dataland.com/data-sourcing"),
+    ],
+)
+def test_every_generated_client_authenticates_with_the_token_as_bearer_token(api_client, host):
+    configuration = getattr(DatalandClient("https://dataland.com", "user-token"), api_client).configuration
+
+    assert configuration.access_token == "user-token"
+    assert configuration.host == host
+
+
+def test_api_clients_are_created_once_per_client():
     client = DatalandClient("https://dataland.com", "user-token")
 
-    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration, patch.object(
-        dataland_client.dataland_backend, "ApiClient"
-    ):
-        _ = client.backend_client
-
-    configuration.assert_called_once_with(access_token="user-token", host="https://dataland.com/api")
+    assert client.sfdr_api.api_client is client.lksg_api.api_client is client.backend_client
+    assert client.company_api is client.company_api
 
 
-# --- per request client selection ------------------------------------------------------------------------------------
+def test_connections_are_shared_between_users_but_tokens_are_not():
+    alice = DatalandClient("https://dataland.com", "alice-token")
+    bob = DatalandClient("https://dataland.com", "bob-token")
+
+    assert alice.backend_client.rest_client.pool_manager is bob.backend_client.rest_client.pool_manager
+    assert alice.backend_client.configuration.access_token == "alice-token"
+    assert bob.backend_client.configuration.access_token == "bob-token"
 
 
-def test_request_uses_the_token_of_the_caller():
-    mcp_server = DatalandMCPServer()
-
-    with _as_request_of("alice-token"), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    (client,) = utils.call_args.args
-    assert client.api_key == "alice-token"
+# --- timeouts --------------------------------------------------------------------------------------------------------
 
 
-def test_two_callers_get_two_independent_clients():
-    mcp_server = DatalandMCPServer()
+@pytest.fixture
+def silent_dataland():
+    """A server that accepts connections and reads the requests, but never answers. Counts the requests."""
+    received = []
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.2)
+    stop = threading.Event()
+    connections = []
 
+    def serve():
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            connections.append(connection)
+            received.append(connection.recv(65536))
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{listener.getsockname()[1]}", received
+    stop.set()
+    thread.join()
+    for connection in connections:
+        connection.close()
+    listener.close()
+
+
+def test_calls_to_dataland_time_out_and_are_not_repeated(silent_dataland, monkeypatch):
+    url, received = silent_dataland
+    monkeypatch.setattr(dataland_client, "REQUEST_TIMEOUT_SECONDS", (1.0, 0.5))
+    client = DatalandClient(url, "user-token")
+    started = time.monotonic()
+
+    with pytest.raises(urllib3.exceptions.ReadTimeoutError):
+        client.company_api.get_companies(search_string="BASF")
+
+    assert time.monotonic() - started < 5
+    assert len(received) == 1, "a request that timed out must not be sent again"
+
+
+def test_explicit_timeout_of_a_call_is_kept():
+    rest_client = MagicMock()
+    wrapped = dataland_client._RestClientWithTimeout(rest_client)
+
+    wrapped.request("GET", "https://x", _request_timeout=3)
+    wrapped.request("GET", "https://x")
+
+    assert [call.kwargs["_request_timeout"] for call in rest_client.request.call_args_list] == [
+        3,
+        dataland_client.REQUEST_TIMEOUT_SECONDS,
+    ]
+
+
+def test_timeout_becomes_a_short_error_result(monkeypatch):
+    mcp_server = DatalandMCPServer(fallback_client=DatalandClient("https://dataland.com", "api-key"))
+    utils = MagicMock()
+    utils.list_portfolios.side_effect = urllib3.exceptions.ReadTimeoutError(None, "/", "Read timed out.")
+
+    with patch.object(server, "DatalandMCPUtils", return_value=utils):
+        result = call_tool(mcp_server, "List_My_Portfolios")
+
+    assert error_text(result).startswith("Dataland did not answer in time.")
+
+
+# --- target Dataland environment -------------------------------------------------------------------------------------
+
+
+def test_backend_defaults_to_production():
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+def test_backend_can_be_pointed_at_another_environment(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
+
+    client = build_client_from_token("user-token")
+
+    assert client.backend_client.configuration.host == "https://clone.dataland.com/api"
+    assert client.api_key == "user-token"
+
+
+def test_empty_base_url_means_production(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "")
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+# --- local stdio mode ------------------------------------------------------------------------------------------------
+
+
+def _recording_utils(seen: list):
+    def fake_utils(client):
+        seen.append(client.api_key)
+        utils = MagicMock()
+        utils.get_available_company_reports.return_value = {"companyName": "BASF SE"}
+        return utils
+
+    return fake_utils
+
+
+def test_stdio_mode_calls_dataland_with_the_api_key():
+    mcp_server = DatalandMCPServer(fallback_client=DatalandClient("https://dataland.com", "shared-api-key"))
+    seen: list = []
+
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils(seen)):
+        result = call_tool(mcp_server, "Company_Available_Reports", {"company_name": "BASF SE"})
+
+    assert not result.is_error
+    assert seen == ["shared-api-key"]
+
+
+def test_request_without_token_and_without_api_key_is_refused():
     with patch.object(server, "DatalandMCPUtils") as utils:
-        with _as_request_of("alice-token"):
-            mcp_server._utils_for_request()
-        with _as_request_of("bob-token"):
-            mcp_server._utils_for_request()
+        result = call_tool(DatalandMCPServer(), "Company_Available_Reports", {"company_name": "BASF SE"})
 
-    alice_client, bob_client = (call.args[0] for call in utils.call_args_list)
-    assert alice_client is not bob_client
-    assert (alice_client.api_key, bob_client.api_key) == ("alice-token", "bob-token")
-
-
-def test_user_token_wins_over_the_fallback_client():
-    fallback = DatalandClient("https://dataland.com", "shared-api-key")
-    mcp_server = DatalandMCPServer(fallback_client=fallback)
-
-    with _as_request_of("alice-token"), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    assert utils.call_args.args[0].api_key == "alice-token"
-
-
-def test_request_without_token_and_without_fallback_is_refused():
-    mcp_server = DatalandMCPServer()
-
-    with _as_request_of(None), patch.object(server, "DatalandMCPUtils") as utils:
-        with pytest.raises(RuntimeError, match="No access token"):
-            mcp_server._utils_for_request()
-
+    assert "Not logged in" in error_text(result)
     utils.assert_not_called()
-
-
-def test_fallback_client_is_only_used_without_a_token_in_stdio_mode():
-    fallback = DatalandClient("https://dataland.com", "shared-api-key")
-    mcp_server = DatalandMCPServer(fallback_client=fallback)
-
-    with _as_request_of(None), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    assert utils.call_args.args[0] is fallback
 
 
 # --- startup wiring --------------------------------------------------------------------------------------------------
@@ -129,13 +211,14 @@ def test_hosted_mode_requires_oauth_and_never_uses_a_shared_api_key(monkeypatch,
     monkeypatch.setenv("DATALAND_API_KEY", "shared-api-key")
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", f"--transport={transport}"])
 
-    with patch.object(dataland_mcp, "build_keycloak_auth", return_value="auth") as build_auth, patch.object(
-        dataland_mcp, "DatalandMCPServer"
-    ) as mcp_server:
+    with (
+        patch.object(dataland_mcp, "build_keycloak_auth", return_value="auth") as build_auth,
+        patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server,
+    ):
         dataland_mcp.main()
 
     build_auth.assert_called_once()
-    mcp_server.assert_called_once_with(auth="auth", fallback_client=None)
+    mcp_server.assert_called_once_with(auth="auth")
 
 
 def test_hosted_mode_refuses_to_start_without_oauth_configuration(monkeypatch):
@@ -143,23 +226,31 @@ def test_hosted_mode_refuses_to_start_without_oauth_configuration(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", "--transport=streamable-http"])
 
-    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server:
-        with pytest.raises(RuntimeError):
-            dataland_mcp.main()
+    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server, pytest.raises(RuntimeError):
+        dataland_mcp.main()
 
     mcp_server.assert_not_called()
 
 
-def test_stdio_mode_uses_the_api_key_as_fallback(monkeypatch):
+def test_stdio_mode_uses_the_api_key(monkeypatch):
     monkeypatch.setenv("DATALAND_API_KEY", "shared-api-key")
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", "--transport=stdio"])
 
     with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server:
         dataland_mcp.main()
 
-    kwargs = mcp_server.call_args.kwargs
-    assert kwargs["auth"] is None
-    assert kwargs["fallback_client"].api_key == "shared-api-key"
+    assert mcp_server.call_args.kwargs["fallback_client"].api_key == "shared-api-key"
+
+
+def test_stdio_mode_refuses_to_start_without_api_key(monkeypatch):
+    monkeypatch.delenv("DATALAND_API_KEY", raising=False)
+    monkeypatch.setattr("sys.argv", ["dataland_mcp.py"])
+
+    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server, pytest.raises(SystemExit) as exit_:
+        dataland_mcp.main()
+
+    assert "DATALAND_API_KEY" in str(exit_.value.code)
+    mcp_server.assert_not_called()
 
 
 # --- the tool offering -----------------------------------------------------------------------------------------------
@@ -176,30 +267,9 @@ def test_tool_list_is_unchanged():
 
 @pytest.fixture
 def hosted_app(keycloak_env):
-    """The hosted server with a verifier that trusts a locally generated key instead of Keycloak's JWKS."""
-    key_pair = RSAKeyPair.generate()
-    auth = build_keycloak_auth()
-    auth._token_validator = JWTVerifier(public_key=key_pair.public_key, issuer=REALM_URL)
-    mcp_server = DatalandMCPServer(auth=auth)
-    with TestClient(mcp_server.app.http_app(transport="streamable-http")) as client:
-        yield SimpleNamespace(client=client, key_pair=key_pair)
-
-
-MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-INITIALIZE = {
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "initialize",
-    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
-}
-
-
-def _rpc_result(response) -> dict:
-    """Both JSON and server-sent-event bodies are possible for streamable-http."""
-    if response.headers["content-type"].startswith("text/event-stream"):
-        data_line = next(line for line in response.text.splitlines() if line.startswith("data:"))
-        return json.loads(data_line[len("data:"):])
-    return response.json()
+    """The hosted server with Keycloak replaced by a locally generated key (see oauth_flow.py)."""
+    with hosted_server() as hosted:
+        yield hosted
 
 
 def test_health_is_public(hosted_app):
@@ -210,7 +280,7 @@ def test_health_is_public(hosted_app):
 
 
 def test_oauth_discovery_metadata_is_public(hosted_app):
-    protected_resource = hosted_app.client.get("/.well-known/oauth-protected-resource")
+    protected_resource = hosted_app.client.get("/.well-known/oauth-protected-resource/mcp")
     authorization_server = hosted_app.client.get("/.well-known/oauth-authorization-server")
 
     assert protected_resource.status_code == 200
@@ -227,93 +297,85 @@ def test_mcp_without_token_gets_a_clean_401(hosted_app):
 
     assert response.status_code == 401
     # Tells the client where to start the OAuth flow, i.e. triggers the re-authentication
-    assert "resource_metadata" in response.headers["www-authenticate"]
+    www_authenticate = response.headers["www-authenticate"]
+    assert "resource_metadata" in www_authenticate
+    assert "/.well-known/oauth-protected-resource/mcp" in www_authenticate
 
 
-def test_mcp_with_expired_token_gets_a_clean_401(hosted_app):
-    token = hosted_app.key_pair.create_token(issuer=REALM_URL, expires_in_seconds=-10)
-
+def test_mcp_with_unknown_token_gets_a_clean_401(hosted_app):
     response = hosted_app.client.post(
-        "/mcp", headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"}, json=INITIALIZE
+        "/mcp", headers={**MCP_HEADERS, "Authorization": "Bearer not-a-token"}, json=INITIALIZE
     )
 
     assert response.status_code == 401
     assert "invalid_token" in response.headers["www-authenticate"]
 
 
-def test_mcp_with_foreign_token_gets_a_clean_401(hosted_app):
-    token = RSAKeyPair.generate().create_token(issuer=REALM_URL)
+def test_tool_call_reaches_the_backend_with_the_keycloak_token_of_the_caller(hosted_app):
+    alice_keycloak = hosted_app.keycloak_token(subject="alice")
+    bob_keycloak = hosted_app.keycloak_token(subject="bob")
+    alice = hosted_app.log_in(alice_keycloak)["access_token"]
+    bob = hosted_app.log_in(bob_keycloak)["access_token"]
+    seen: list = []
 
-    response = hosted_app.client.post(
-        "/mcp", headers={**MCP_HEADERS, "Authorization": f"Bearer {token}"}, json=INITIALIZE
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils(seen)):
+        hosted_app.call_tool(alice, "Company_Available_Reports", {"company_name": "BASF SE"})
+        hosted_app.call_tool(bob, "Company_Available_Reports", {"company_name": "BASF SE"})
+
+    # The Dataland API gets the Keycloak tokens, never the tokens the connectors hold
+    assert seen == [alice_keycloak, bob_keycloak]
+
+
+def test_tool_calls_are_logged_with_a_pseudonym_instead_of_the_user_id(hosted_app, caplog):
+    caplog.set_level("INFO")  # the level of the deployment: nothing (also not fastmcp, mcp, ...) may log the user id
+    subject = "8f0c1b3e-1111-4222-8333-944455556666"
+    access_token = hosted_app.log_in(hosted_app.keycloak_token(subject=subject))["access_token"]
+
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils([])):
+        hosted_app.call_tool(access_token, "Company_Available_Reports", {"company_name": "BASF SE"})
+    whoami = json.dumps(hosted_app.call_tool(access_token, "Whoami", {}))
+
+    tool_log = [record.getMessage() for record in caplog.records if record.name == "dataland_mcp.tools"]
+    assert any("tool=Company_Available_Reports user=u-" in line for line in tool_log), tool_log
+    assert subject not in caplog.text
+    pseudonym = tool_log[-1].split("user=")[1].split()[0]
+    assert pseudonym in whoami  # the user can tell support how they appear in the logs
+
+
+def test_whoami_shows_the_keycloak_user(hosted_app):
+    keycloak_token = hosted_app.key_pair.create_token(
+        subject="user-id-1",
+        issuer=REALM_URL,
+        additional_claims={"preferred_username": "alice", "realm_access": {"roles": ["ROLE_USER"]}},
     )
+    access_token = hosted_app.log_in(keycloak_token)["access_token"]
 
-    assert response.status_code == 401
+    result = hosted_app.call_tool(access_token, "Whoami", {})
 
-
-def _call_tool_as(app, token: str, tool: str, arguments: dict) -> dict:
-    headers = {**MCP_HEADERS, "Authorization": f"Bearer {token}"}
-    initialized = app.client.post("/mcp", headers=headers, json=INITIALIZE)
-    assert initialized.status_code == 200, initialized.text
-    headers["mcp-session-id"] = initialized.headers["mcp-session-id"]
-    app.client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
-    response = app.client.post(
-        "/mcp",
-        headers=headers,
-        json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
-    )
-    assert response.status_code == 200, response.text
-    return _rpc_result(response)
+    text = json.dumps(result)
+    assert "alice" in text and "ROLE_USER" in text and "user-id-1" in text
+    assert keycloak_token not in text
 
 
-def test_tool_call_reaches_the_backend_with_the_token_of_the_caller(hosted_app):
-    alice = hosted_app.key_pair.create_token(subject="alice", issuer=REALM_URL)
-    bob = hosted_app.key_pair.create_token(subject="bob", issuer=REALM_URL)
-    tokens_seen_by_the_backend = []
+def test_stream_check_sends_two_events_apart(monkeypatch):
+    """The timing through nginx is checked by the stack smoke test (ci/) and verify_deployment.sh."""
+    monkeypatch.setattr(server, "STREAM_CHECK_INTERVAL_SECONDS", 0.3)
+    response = asyncio.run(DatalandMCPServer._health_stream(MagicMock()))
+    arrivals = []
 
-    def fake_utils(client):
-        tokens_seen_by_the_backend.append(client.api_key)
-        utils = MagicMock()
-        utils.get_available_company_reports.return_value = {"reports_for": client.api_key[-8:]}
-        return utils
+    async def consume():
+        async for chunk in response.body_iterator:
+            arrivals.append((time.monotonic(), chunk))
 
-    with patch.object(server, "DatalandMCPUtils", side_effect=fake_utils):
-        _call_tool_as(hosted_app, alice, "Company_Available_Reports", {"company_name": "BASF SE"})
-        _call_tool_as(hosted_app, bob, "Company_Available_Reports", {"company_name": "BASF SE"})
+    asyncio.run(consume())
 
-    assert tokens_seen_by_the_backend == [alice, bob]
-
-
-# --- target Dataland environment -------------------------------------------------------------------------------------
+    assert response.media_type == "text/event-stream"
+    assert [chunk for _, chunk in arrivals] == ["event: tick\ndata: 1\n\n", "event: tick\ndata: 2\n\n"]
+    assert arrivals[1][0] - arrivals[0][0] >= 0.25
 
 
-def test_backend_defaults_to_production(monkeypatch):
-    monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
+def test_stream_check_is_public(hosted_app):
+    response = hosted_app.client.get("/health/stream")
 
-    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
-
-
-def test_backend_can_be_pointed_at_another_environment(monkeypatch):
-    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
-
-    client = build_client_from_token("user-token")
-
-    assert client.dataland_url == "https://clone.dataland.com"
-    assert client.api_key == "user-token"
-
-
-def test_empty_base_url_means_production(monkeypatch):
-    monkeypatch.setenv("DATALAND_BASE_URL", "")
-
-    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
-
-
-def test_source_links_point_to_the_configured_environment(monkeypatch):
-    from dataland_backend.models.data_type_enum import DataTypeEnum
-    from server_utils import DatalandMCPUtils
-
-    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com")
-
-    url = DatalandMCPUtils.construct_data_url("abc", "2024", DataTypeEnum.SFDR)
-
-    assert url.startswith("https://clone.dataland.com/companies/abc/")
+    assert response.status_code == 200
+    assert response.text.count("data:") == 2

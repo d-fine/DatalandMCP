@@ -20,24 +20,38 @@ server {
         return 200 'UP';
     }
 
-    # Health of the MCP server (unauthenticated, see CD smoke test)
-    location = /health {
+    # OAuth endpoints that anyone can call without login, rate limited (zones see nginx.conf)
+    location = /register {
+        limit_req zone=oauth_register burst=30 nodelay;
         set $mcp_upstream http://dataland-mcp:8001;
         include utils/proxy.conf;
         proxy_pass $mcp_upstream;
     }
 
-    # OAuth / OIDC discovery metadata. MUST be publicly reachable (without any authentication) so that MCP clients
-    # such as Claude.ai can discover the authorization server, e.g.
-    #   /.well-known/oauth-authorization-server
-    #   /.well-known/oauth-protected-resource[/mcp]
-    location ^~ /.well-known/oauth- {
+    location ~ ^/(authorize|consent|auth/callback)$ {
+        limit_req zone=oauth_login burst=20 nodelay;
         set $mcp_upstream http://dataland-mcp:8001;
         include utils/proxy.conf;
         proxy_pass $mcp_upstream;
     }
 
-    # Everything else (/mcp streamable-http endpoint, /authorize, /token, /register, /auth/callback)
+    location = /token {
+        limit_req zone=oauth_token burst=100 nodelay;
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    # Streaming check of the deployment verification: same proxy settings as /mcp
+    location = /health/stream {
+        limit_req zone=stream_check burst=5 nodelay;
+        set $mcp_upstream http://dataland-mcp:8001;
+        include utils/proxy.conf;
+        proxy_pass $mcp_upstream;
+    }
+
+    # Everything else: /mcp (streamable-http), /health and the OAuth discovery metadata
+    # (/.well-known/oauth-authorization-server, /.well-known/oauth-protected-resource/mcp), which must stay public
     location / {
         set $mcp_upstream http://dataland-mcp:8001;
         include utils/proxy.conf;
@@ -45,7 +59,7 @@ server {
     }
 }
 
-# Reject requests for any other host name on 443 (e.g. direct IP access)
+# Requests for any other host name on 443 (e.g. direct IP access) are redirected to the primary host name
 server {
     listen                  443 ssl default_server;
     listen                  [::]:443 ssl default_server;

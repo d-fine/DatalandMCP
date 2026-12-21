@@ -8,30 +8,40 @@ on:
   workflow_dispatch:
   workflow_call:
 
+# Least privilege for all jobs; build-and-push asks for packages: write itself (and only uses it on main)
+permissions:
+  contents: read
+
 env:
   IMAGE_PREFIX: ghcr.io/d-fine
+  # The Dataland environment the API clients of the MCP image are generated for; the same the deployment calls
+  DATALAND_BASE_URL: ${{ vars.DATALAND_BASE_URL || 'https://dataland.com' }}
 
 jobs:
   test:
-    name: Unit tests
+    name: Unit tests, linter and type checks (against the current Dataland API)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # The `test` stage generates the API clients from the OpenAPI specs of DATALAND_BASE_URL, then runs ruff, mypy
+      # and pytest against them. CLIENTS_REVISION forces a fresh generation in every run, so that changes of the
+      # Dataland API show up here and not in production.
+      - name: Build the test stage of the MCP image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: mcp_server/requirements-test.txt
-
-      - name: Install test dependencies
-        run: pip install -r mcp_server/requirements-test.txt
-
-      - name: Run unit tests
-        working-directory: mcp_server
-        run: python -m pytest
+          context: ./mcp_server
+          target: test
+          push: false
+          build-args: |
+            DATALAND_BASE_URL=${{ env.DATALAND_BASE_URL }}
+            CLIENTS_REVISION=${{ github.run_id }}
+          cache-from: type=gha,scope=datalandmcp
+          cache-to: type=gha,scope=datalandmcp,mode=max
 
   validate-deployment-files:
     name: Validate deployment files
@@ -41,11 +51,16 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Shellcheck
-        run: shellcheck --severity=warning deployment/*.sh health-check/healthCheck.sh inbound-proxy/scripts/*.sh inbound-proxy/docker-entrypoint.d/*.sh inbound-proxy/tests/*.sh
+        run: >
+          shellcheck --severity=warning --external-sources
+          deployment/*.sh ci/*.sh health-check/healthCheck.sh inbound-proxy/scripts/*.sh
+          inbound-proxy/docker-entrypoint.d/*.sh inbound-proxy/tests/*.sh
 
       - name: Test the certificate request logic of the proxy
         run: bash inbound-proxy/tests/test_obtain_certs.sh
 
+      # Placeholder values, only to check that the compose file is valid; nothing is started with them. The real
+      # values (e.g. MCP_JWT_SIGNING_KEY) are GitHub secrets, used by the CD workflow only.
       - name: Validate docker compose file
         run: |
           cat > /tmp/ci.env <<'ENV'
@@ -55,6 +70,7 @@ jobs:
           MCP_OAUTH_CLIENT_ID=client
           MCP_OAUTH_CLIENT_SECRET=secret
           MCP_PUBLIC_BASE_URL=https://mcp.example
+          MCP_JWT_SIGNING_KEY=ci-placeholder-not-a-real-signing-key
           GRAFANA_ADMIN=admin
           GRAFANA_PASSWORD=password
           PROXY_PRIMARY_URL=mcp.example
@@ -64,21 +80,93 @@ jobs:
           ENV
           docker compose --env-file /tmp/ci.env config --quiet
 
+  smoke-test:
+    name: Smoke test of the MCP server behind the proxy
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build the MCP image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./mcp_server
+          load: true
+          tags: datalandmcp:smoke
+          build-args: |
+            DATALAND_BASE_URL=${{ env.DATALAND_BASE_URL }}
+            CLIENTS_REVISION=${{ github.run_id }}
+          cache-from: type=gha,scope=datalandmcp
+
+      - name: Build the proxy image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./inbound-proxy
+          load: true
+          tags: datalandmcp-inbound-proxy:smoke
+          cache-from: type=gha,scope=datalandmcp-inbound-proxy
+          cache-to: type=gha,scope=datalandmcp-inbound-proxy,mode=max
+
       - name: Check that nginx accepts the proxy configuration
         run: |
-          docker build -t inbound-proxy-ci inbound-proxy
           docker run --rm \
             -e PROXY_PRIMARY_URL=mcp.example \
             -e PROXY_LETSENCRYPT_PATH=/etc/letsencrypt/live/mcp.example \
             -e PROXY_LETSENCRYPT_ARGS=ignored \
-            --entrypoint sh inbound-proxy-ci \
+            --entrypoint sh datalandmcp-inbound-proxy:smoke \
             -c '/docker-entrypoint.sh true && nginx -t'
 
+      - name: Start both and check health, OAuth endpoints, redirect allow-list and streaming
+        run: bash ci/smoke_test_stack.sh datalandmcp:smoke datalandmcp-inbound-proxy:smoke
+
+  smoke-test-logging:
+    name: Smoke test of the logging stack (socket proxy, alloy, loki)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build the docker-socket-proxy image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./docker-socket-proxy
+          load: true
+          tags: datalandmcp-docker-socket-proxy:smoke
+          cache-from: type=gha,scope=datalandmcp-docker-socket-proxy
+
+      - name: Build the alloy image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./alloy
+          load: true
+          tags: datalandmcp-alloy:smoke
+          cache-from: type=gha,scope=datalandmcp-alloy
+
+      - name: Build the loki image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ./loki
+          load: true
+          tags: datalandmcp-loki:smoke
+          cache-from: type=gha,scope=datalandmcp-loki
+
+      - name: Check that logs arrive in loki, the socket proxy refuses everything else and retention is on
+        run: bash ci/smoke_test_logging.sh datalandmcp-docker-socket-proxy:smoke datalandmcp-alloy:smoke datalandmcp-loki:smoke
+
   build-and-push:
-    name: Build and push ${{ matrix.image }}
+    name: Build ${{ github.ref == 'refs/heads/main' && 'and push ' || '' }}${{ matrix.image }}
     needs:
       - test
       - validate-deployment-files
+      - smoke-test
+      - smoke-test-logging
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -99,11 +187,17 @@ jobs:
             context: ./grafana
           - image: datalandmcp-admin-proxy
             context: ./admin-proxy
+          - image: datalandmcp-docker-socket-proxy
+            context: ./docker-socket-proxy
     steps:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
       - name: Log in to GitHub Container Registry
+        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -120,10 +214,17 @@ jobs:
             type=ref,event=tag
             type=sha, format=long, prefix=
 
-      - name: Build and push Docker image
+      # Images are only pushed from main (i.e. when the CD workflow deploys them); on other branches they are only
+      # built, which checks that all Dockerfiles still build.
+      - name: Build ${{ github.ref == 'refs/heads/main' && 'and push ' || '' }}the image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
-          push: true
+          push: ${{ github.ref == 'refs/heads/main' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            DATALAND_BASE_URL=${{ env.DATALAND_BASE_URL }}
+            CLIENTS_REVISION=${{ github.run_id }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
