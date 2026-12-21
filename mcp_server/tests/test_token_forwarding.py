@@ -3,6 +3,7 @@ dataland_mcp.py)."""
 
 import asyncio
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -266,3 +267,27 @@ def test_whoami_shows_the_keycloak_user(hosted_app):
     text = json.dumps(result)
     assert "alice" in text and "ROLE_USER" in text and "user-id-1" in text
     assert keycloak_token not in text
+
+
+def test_stream_check_sends_two_events_apart(monkeypatch):
+    """The timing through nginx is checked by the stack smoke test (ci/) and verify_deployment.sh."""
+    monkeypatch.setattr(server, "STREAM_CHECK_INTERVAL_SECONDS", 0.3)
+    response = asyncio.run(DatalandMCPServer._health_stream(MagicMock()))
+    arrivals = []
+
+    async def consume():
+        async for chunk in response.body_iterator:
+            arrivals.append((time.monotonic(), chunk))
+
+    asyncio.run(consume())
+
+    assert response.media_type == "text/event-stream"
+    assert [chunk for _, chunk in arrivals] == ["event: tick\ndata: 1\n\n", "event: tick\ndata: 2\n\n"]
+    assert arrivals[1][0] - arrivals[0][0] >= 0.25
+
+
+def test_stream_check_is_public(hosted_app):
+    response = hosted_app.client.get("/health/stream")
+
+    assert response.status_code == 200
+    assert response.text.count("data:") == 2

@@ -35,6 +35,13 @@ for var in "${required_vars[@]}"; do
   fi
 done
 
+# The backend only accepts tokens of its own Keycloak, which Dataland serves at <DATALAND_BASE_URL>/keycloak
+if [[ "${KEYCLOAK_BASE_URL%/}" != "${DATALAND_BASE_URL%/}/keycloak" && -z "${ALLOW_FOREIGN_KEYCLOAK:-}" ]]; then
+  echo "KEYCLOAK_BASE_URL (${KEYCLOAK_BASE_URL}) does not belong to DATALAND_BASE_URL (${DATALAND_BASE_URL})." >&2
+  echo "Set both to the same Dataland environment (or ALLOW_FOREIGN_KEYCLOAK=1 if that is intended)." >&2
+  exit 1
+fi
+
 if (( ${#MCP_JWT_SIGNING_KEY} < 32 )); then
   echo "MCP_JWT_SIGNING_KEY must be at least 32 characters long (e.g. openssl rand -hex 32)." >&2
   exit 1

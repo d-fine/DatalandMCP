@@ -10,6 +10,7 @@
 # Build arguments:
 #   DATALAND_BASE_URL  Dataland environment whose API the clients are generated for. Use the environment the server
 #                      will call (the DATALAND_BASE_URL of the deployment).
+#   CLIENTS_REVISION   Any value; a new value regenerates the clients despite the build cache.
 
 ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 ARG JAVA_IMAGE=eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
@@ -17,9 +18,13 @@ ARG PDM_VERSION=2.29.8
 
 FROM ${JAVA_IMAGE} AS clients
 ARG DATALAND_BASE_URL=https://dataland.com
+# Changing it regenerates the clients although nothing else changed (CI passes the run id: the Dataland API may have
+# changed since the cached layer was built)
+ARG CLIENTS_REVISION=0
 WORKDIR /build
 COPY bin/generate_dataland_api_clients.sh bin/
-RUN DATALAND_BASE_URL="${DATALAND_BASE_URL}" OPENAPI_GENERATOR_JAR=/tmp/openapi-generator-cli.jar \
+RUN echo "Generating the API clients (revision ${CLIENTS_REVISION})" \
+    && DATALAND_BASE_URL="${DATALAND_BASE_URL}" OPENAPI_GENERATOR_JAR=/tmp/openapi-generator-cli.jar \
     bash bin/generate_dataland_api_clients.sh
 
 FROM ${PYTHON_IMAGE} AS build

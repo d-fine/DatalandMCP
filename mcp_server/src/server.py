@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, TypeVar
 
+import anyio
 import anyio.to_thread
 import dataland_backend
 import dataland_data_sourcing
@@ -22,7 +23,7 @@ from fastmcp.server.dependencies import get_access_token
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from dataland_client import DatalandClient, build_client_from_token
 from server_utils import MAX_SEARCH_RESULTS, DatalandMCPUtils, describe_caller
@@ -37,6 +38,9 @@ API_EXCEPTIONS: tuple[type[Exception], ...] = (
     dataland_users.ApiException,
     dataland_data_sourcing.ApiException,
 )
+
+#: Pause between the two events of /health/stream
+STREAM_CHECK_INTERVAL_SECONDS = 2.0
 
 FRAMEWORKS = "sfdr, eutaxonomy-financials, eutaxonomy-non-financials, nuclear-and-gas, lksg, pcaf"
 
@@ -181,6 +185,7 @@ class DatalandMCPServer:
         self._fallback_client = fallback_client
         self._register_tools()
         self.app.custom_route("/health", methods=["GET"])(self._health_check)
+        self.app.custom_route("/health/stream", methods=["GET"])(self._health_stream)
 
     def run(self, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8001) -> None:
         """Run the MCP server (transport "stdio" or "streamable-http"/"http")."""
@@ -351,3 +356,18 @@ class DatalandMCPServer:
     async def _health_check(request: Request) -> Response:
         """Unauthenticated health check (docker health check, deployment verification)."""
         return JSONResponse({"status": "healthy", "service": "DatalandMCP"})
+
+    @staticmethod
+    async def _health_stream(request: Request) -> Response:
+        """Two server-sent events, STREAM_CHECK_INTERVAL_SECONDS apart.
+
+        Lets the deployment verification check that responses are streamed through the reverse proxy (as the MCP
+        streamable-http transport needs) instead of being buffered: the events must arrive at the client apart, too.
+        """
+
+        async def events() -> AsyncIterator[str]:
+            yield "event: tick\ndata: 1\n\n"
+            await anyio.sleep(STREAM_CHECK_INTERVAL_SECONDS)
+            yield "event: tick\ndata: 2\n\n"
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

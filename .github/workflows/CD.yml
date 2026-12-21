@@ -50,20 +50,23 @@ jobs:
           printf 'StrictHostKeyChecking yes\n' > ~/.ssh/config
 
       # Secrets are handed over as environment variables only (never as command line arguments) and are never echoed.
+      # Values that are not secret are GitHub variables, so they show up unmasked in the logs. Each of them still falls
+      # back to a secret of the same name, for repositories that have not moved them yet.
       - name: Deploy DatalandMCP stack
         env:
           OTC_HOST: ${{ secrets.OTC_HOST }}
-          OTC_USER: ${{ secrets.OTC_USER }}
+          OTC_USER: ${{ vars.OTC_USER || secrets.OTC_USER }}
           DATALAND_MCP_TAG: ${{ github.sha }}
-          KEYCLOAK_BASE_URL: ${{ secrets.KEYCLOAK_BASE_URL }}
-          KEYCLOAK_REALM: ${{ secrets.KEYCLOAK_REALM }}
-          MCP_OAUTH_CLIENT_ID: ${{ secrets.MCP_OAUTH_CLIENT_ID }}
+          KEYCLOAK_BASE_URL: ${{ vars.KEYCLOAK_BASE_URL || secrets.KEYCLOAK_BASE_URL }}
+          KEYCLOAK_REALM: ${{ vars.KEYCLOAK_REALM || secrets.KEYCLOAK_REALM }}
+          MCP_OAUTH_CLIENT_ID: ${{ vars.MCP_OAUTH_CLIENT_ID || secrets.MCP_OAUTH_CLIENT_ID }}
           MCP_OAUTH_CLIENT_SECRET: ${{ secrets.MCP_OAUTH_CLIENT_SECRET }}
-          MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+          MCP_PUBLIC_BASE_URL: ${{ vars.MCP_PUBLIC_BASE_URL || secrets.MCP_PUBLIC_BASE_URL }}
           MCP_JWT_SIGNING_KEY: ${{ secrets.MCP_JWT_SIGNING_KEY }}
           # Optional GitHub variable; empty means the defaults of mcp_server/src/auth.py
           MCP_ALLOWED_REDIRECT_URIS: ${{ vars.MCP_ALLOWED_REDIRECT_URIS }}
-          # Optional GitHub variable; empty means production (https://dataland.com)
+          # Optional GitHub variable; empty means production (https://dataland.com). The CI workflow generated the API
+          # clients of the image for the same environment.
           DATALAND_BASE_URL: ${{ vars.DATALAND_BASE_URL }}
           GRAFANA_ADMIN: ${{ vars.GRAFANA_ADMIN }}
           GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
@@ -72,9 +75,9 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash deployment/deployment.sh
 
-      - name: Verify deployment (health, TLS, OAuth discovery, 401, logging)
+      - name: Verify deployment (health, TLS, OAuth discovery, 401, redirect allow-list, streaming, logging)
         env:
           OTC_HOST: ${{ secrets.OTC_HOST }}
-          OTC_USER: ${{ secrets.OTC_USER }}
-          MCP_PUBLIC_BASE_URL: ${{ secrets.MCP_PUBLIC_BASE_URL }}
+          OTC_USER: ${{ vars.OTC_USER || secrets.OTC_USER }}
+          MCP_PUBLIC_BASE_URL: ${{ vars.MCP_PUBLIC_BASE_URL || secrets.MCP_PUBLIC_BASE_URL }}
         run: bash deployment/verify_deployment.sh
