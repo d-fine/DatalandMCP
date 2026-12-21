@@ -1,3 +1,4 @@
-# Shell scripts run in Linux containers and on the Ubuntu VM: always LF, also on Windows checkouts
-*.sh text eol=lf
-health-check/health-check text eol=lf
+# Everything in this repository runs on Linux (containers, the Ubuntu VM): shell scripts, systemd units, nginx
+# templates and configs, the alloy config, Python. Always check text files out with LF, also on Windows. Git detects
+# binary files itself and leaves them alone.
+* text=auto eol=lf
