@@ -55,6 +55,8 @@ jobs:
       - name: Test the certificate request logic of the proxy
         run: bash inbound-proxy/tests/test_obtain_certs.sh
 
+      # Placeholder values, only to check that the compose file is valid; nothing is started with them. The real
+      # values (e.g. MCP_JWT_SIGNING_KEY) are GitHub secrets, used by the CD workflow only.
       - name: Validate docker compose file
         run: |
           cat > /tmp/ci.env <<'ENV'
@@ -64,7 +66,7 @@ jobs:
           MCP_OAUTH_CLIENT_ID=client
           MCP_OAUTH_CLIENT_SECRET=secret
           MCP_PUBLIC_BASE_URL=https://mcp.example
-          MCP_JWT_SIGNING_KEY=0123456789abcdef0123456789abcdef
+          MCP_JWT_SIGNING_KEY=ci-placeholder-not-a-real-signing-key
           GRAFANA_ADMIN=admin
           GRAFANA_PASSWORD=password
           PROXY_PRIMARY_URL=mcp.example
