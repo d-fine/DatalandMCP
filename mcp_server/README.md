@@ -28,14 +28,19 @@ docker compose down         # stop
 
 All services use `restart: unless-stopped`.
 
-### Container behavior
+### The image
 
-On startup the `dataland-mcp` container automatically:
-1. Generates the latest Dataland API clients.
-2. Installs Python dependencies.
-3. Runs the MCP server over the streamable-http transport on port `8001`.
+`Dockerfile` is a multi-stage build:
+1. `clients` generates the Dataland API clients from the OpenAPI specs of the build argument `DATALAND_BASE_URL`
+   (with a checksum-verified openapi-generator),
+2. `build` installs the locked dependencies (`pdm.lock`),
+3. `test` runs ruff, mypy and pytest against the generated clients (used by CI),
+4. the runtime stage (`python:3.12-slim`) contains only the virtualenv and the sources, runs as the unprivileged
+   user `mcp` and starts the server over streamable-http on port `8001` within seconds.
 
-A health endpoint is served (unauthenticated) at `/health` and is used by the container healthcheck.
+Unauthenticated endpoints: `/health` (used by the container health check) and `/health/stream` (two server-sent
+events two seconds apart, used to check that the proxy does not buffer streams). The encrypted OAuth state lives in
+the volume at `/data/fastmcp`.
 
 ### Required environment variables
 
@@ -53,15 +58,15 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 | `FASTMCP_HOME` | `/data/fastmcp` | Directory of the encrypted OAuth state; must be persistent (optional) |
 | `DATALAND_BASE_URL` | `https://dataland.com` | Dataland environment whose backend is called (optional; must match the Keycloak of `KEYCLOAK_BASE_URL`) |
 
-For local development over `stdio`, set `DATALAND_API_KEY` instead; it is used as a shared fallback
-when no per-user OAuth token is present.
+For local development over `stdio`, set `DATALAND_API_KEY` instead; all calls then use this key. `LOG_LEVEL`
+(default `INFO`) sets the log level.
 
 ### Alternative: direct Docker commands (server only, without proxy and logging)
 
 ```bash
-# Build the image
+# Build the image (clients for production; use --build-arg DATALAND_BASE_URL=... for another environment)
 docker build -t dataland-mcp ./mcp_server
 
 # Run the container (provide the OAuth env via --env-file)
-docker run --env-file .env --name dataland-mcp-server dataland-mcp
+docker run --env-file .env -v dataland-mcp-oauth:/data/fastmcp --name dataland-mcp-server dataland-mcp
 ```
