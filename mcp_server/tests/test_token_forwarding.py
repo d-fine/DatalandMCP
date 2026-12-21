@@ -3,11 +3,15 @@ dataland_mcp.py)."""
 
 import asyncio
 import json
+import socket
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
+import urllib3
 
+import dataland_client
 import dataland_mcp
 import server
 from dataland_client import DatalandClient, build_client_from_token
@@ -75,6 +79,74 @@ def test_connections_are_shared_between_users_but_tokens_are_not():
     assert alice.backend_client.rest_client.pool_manager is bob.backend_client.rest_client.pool_manager
     assert alice.backend_client.configuration.access_token == "alice-token"
     assert bob.backend_client.configuration.access_token == "bob-token"
+
+
+# --- timeouts --------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def silent_dataland():
+    """A server that accepts connections and reads the requests, but never answers. Counts the requests."""
+    received = []
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(0.2)
+    stop = threading.Event()
+    connections = []
+
+    def serve():
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            connections.append(connection)
+            received.append(connection.recv(65536))
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{listener.getsockname()[1]}", received
+    stop.set()
+    thread.join()
+    for connection in connections:
+        connection.close()
+    listener.close()
+
+
+def test_calls_to_dataland_time_out_and_are_not_repeated(silent_dataland, monkeypatch):
+    url, received = silent_dataland
+    monkeypatch.setattr(dataland_client, "REQUEST_TIMEOUT_SECONDS", (1.0, 0.5))
+    client = DatalandClient(url, "user-token")
+    started = time.monotonic()
+
+    with pytest.raises(urllib3.exceptions.ReadTimeoutError):
+        client.company_api.get_companies(search_string="BASF")
+
+    assert time.monotonic() - started < 5
+    assert len(received) == 1, "a request that timed out must not be sent again"
+
+
+def test_explicit_timeout_of_a_call_is_kept():
+    rest_client = MagicMock()
+    wrapped = dataland_client._RestClientWithTimeout(rest_client)
+
+    wrapped.request("GET", "https://x", _request_timeout=3)
+    wrapped.request("GET", "https://x")
+
+    assert [call.kwargs["_request_timeout"] for call in rest_client.request.call_args_list] == [
+        3,
+        dataland_client.REQUEST_TIMEOUT_SECONDS,
+    ]
+
+
+def test_timeout_becomes_a_short_error_result(monkeypatch):
+    mcp_server = DatalandMCPServer(fallback_client=DatalandClient("https://dataland.com", "api-key"))
+    utils = MagicMock()
+    utils.list_portfolios.side_effect = urllib3.exceptions.ReadTimeoutError(None, "/", "Read timed out.")
+
+    with patch.object(server, "DatalandMCPUtils", return_value=utils):
+        result = call_tool(mcp_server, "List_My_Portfolios")
+
+    assert error_text(result).startswith("Dataland did not answer in time.")
 
 
 # --- target Dataland environment -------------------------------------------------------------------------------------

@@ -232,6 +232,13 @@ class DatalandMCPServer:
                 getattr(error, "reason", ""),
             )
             raise ToolError(describe_api_error(error)) from error
+        except urllib3.exceptions.TimeoutError as error:
+            outcome = "dataland_timeout"
+            logger.warning("tool=%s user=%s Dataland did not answer in time: %s", tool, user, error)
+            raise ToolError(
+                "Dataland did not answer in time. Try again later, or ask for less data (e.g. Get_Datapoint for a "
+                "single KPI instead of a whole report)."
+            ) from error
         except urllib3.exceptions.HTTPError as error:
             outcome = "dataland_unreachable"
             logger.error("tool=%s user=%s Dataland is not reachable: %s", tool, user, error)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from functools import cached_property
+from typing import Any
 from urllib.parse import urljoin
 
 import dataland_backend
@@ -13,6 +14,15 @@ import dataland_users
 import urllib3
 
 DEFAULT_DATALAND_BASE_URL = "https://dataland.com"
+
+#: (connect, read) timeout in seconds of every call to Dataland. The generated clients wait forever by default, which
+#: would block one of the worker threads that all tool calls share. The read timeout applies to each read from the
+#: socket, not to the whole response, so large reports that keep arriving are not cut off.
+REQUEST_TIMEOUT_SECONDS: tuple[float, float] = (5.0, 30.0)
+
+#: Failed connection attempts are retried (the request has not reached Dataland yet). Nothing else is: retrying
+#: after a read timeout would send the same, apparently expensive request to Dataland again while the model waits.
+RETRIES = urllib3.Retry(total=2, connect=2, read=False, status=False, other=False, redirect=2)
 
 # One connection pool per Dataland service, shared by all clients (i.e. all users). Authentication is not part of the
 # pool: every client sends the token of its own user in the Authorization header of each request.
@@ -40,6 +50,20 @@ def _shared_pool_for(api_client) -> urllib3.PoolManager:
         return pool
 
 
+class _RestClientWithTimeout:
+    """The REST client of a generated API client, with REQUEST_TIMEOUT_SECONDS as default timeout of each request."""
+
+    def __init__(self, rest_client: Any) -> None:
+        self._rest_client = rest_client
+
+    def request(self, *args: Any, _request_timeout: Any = None, **kwargs: Any) -> Any:
+        timeout = _request_timeout if _request_timeout is not None else REQUEST_TIMEOUT_SECONDS
+        return self._rest_client.request(*args, _request_timeout=timeout, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._rest_client, name)
+
+
 class DatalandClient:
     """The Dataland APIs, authenticated with one token (a user's Keycloak access token or an API key).
 
@@ -53,8 +77,10 @@ class DatalandClient:
 
     def _api_client(self, package, path: str):
         config = package.Configuration(access_token=self.api_key, host=urljoin(self.dataland_url + "/", path))
+        config.retries = RETRIES
         api_client = package.ApiClient(config)
         api_client.rest_client.pool_manager = _shared_pool_for(api_client)
+        api_client.rest_client = _RestClientWithTimeout(api_client.rest_client)
         return api_client
 
     @cached_property
