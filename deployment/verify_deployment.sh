@@ -3,13 +3,13 @@
 # secret and is therefore masked by GitHub anyway, the checks only print what they check and whether it passed.
 #
 # Required environment variables: MCP_PUBLIC_BASE_URL, OTC_HOST, OTC_USER
-# Optional: WAIT_SECONDS (total time for ALL checks together, default 900; the MCP container generates its API
-#           clients on every start)
+# Optional: WAIT_SECONDS (total time for ALL checks together, default 300; includes the Let's Encrypt certificate
+#           request of a fresh proxy)
 set -uo pipefail
 set +x
 
 base_url="${MCP_PUBLIC_BASE_URL%/}"
-wait_seconds="${WAIT_SECONDS:-900}"
+wait_seconds="${WAIT_SECONDS:-300}"
 ssh_target="${OTC_USER}@${OTC_HOST}"
 failures=0
 

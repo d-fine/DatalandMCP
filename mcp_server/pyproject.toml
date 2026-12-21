@@ -9,22 +9,56 @@ dependencies = [
     # 2.13 is the first version whose OAuthProxy hands out its own tokens to the MCP clients instead of the raw
     # Keycloak tokens, asks for consent before a new client is authorized and expires its OAuth state. Server-side,
     # get_access_token() still returns the verified Keycloak token, which is forwarded to the Dataland backend.
-    # Pinned to the 2.13 line: later minor versions change the OAuthProxy API again.
+    # Pinned to the 2.13 line: src/auth.py extends the OAuthProxy, whose internals change between minor versions.
     "fastmcp>=2.13.3,<2.14",
-    "mcp[cli]>=1.10.0",
+    "mcp>=1.19.0",
+    # Generated from the OpenAPI specs of Dataland by bin/generate_dataland_api_clients.sh (at image build time)
     "dataland-backend @ file:///${PROJECT_ROOT}/clients/backend",
-    "dataland-documents @ file:///${PROJECT_ROOT}/clients/documents",
-    "dataland-qa @ file:///${PROJECT_ROOT}/clients/qa",
-    "dataland-community @ file:///${PROJECT_ROOT}/clients/community",
     "dataland-users @ file:///${PROJECT_ROOT}/clients/users",
+    "dataland-data-sourcing @ file:///${PROJECT_ROOT}/clients/data-sourcing",
 ]
 requires-python = ">=3.12, <3.13"
 readme = "README.md"
 license = {text = "AGPL-3.0"}
+
+[dependency-groups]
+test = [
+    "pytest>=8,<10",
+    "ruff>=0.17,<0.18",
+    "mypy>=2.5,<3",
+]
 
 [build-system]
 requires = ["pdm-backend"]
 build-backend = "pdm.backend"
 
 [tool.pdm]
-distribution = true
+distribution = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+filterwarnings = [
+    # fastmcp 2.13 still uses authlib.jose and authlib's httpx integration
+    "ignore::authlib.deprecate.AuthlibDeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["clients"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL"]
+ignore = [
+    "PLR0913",  # tool functions mirror the tool parameters
+    "PLR2004",  # magic values in tests
+]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src"]
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true

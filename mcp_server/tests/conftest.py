@@ -1,67 +1,15 @@
 """Shared test setup.
 
-The Dataland API clients (dataland_backend, ...) are generated at build time from the live OpenAPI specs of
-Dataland, so they are usually not installed where the unit tests run (e.g. in CI). If they cannot be imported they
-are replaced by mocks; if they are installed (local dev environment) the real ones are used.
+The tests use the generated Dataland API clients (bin/generate_dataland_api_clients.sh); in CI they run in the
+`test` stage of the Dockerfile, right after the clients were generated from the API of Dataland.
 """
 
-import enum
-import importlib
-import os
-import sys
-from unittest.mock import MagicMock
+import asyncio
+from typing import Any
 
+import fastmcp
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-
-_GENERATED_MODULES = [
-    "dataland_backend",
-    "dataland_backend.models",
-    "dataland_backend.models.sfdr_data",
-    "dataland_backend.models.eutaxonomy_financials_data",
-    "dataland_backend.models.eutaxonomy_non_financials_data",
-    "dataland_backend.models.nuclear_and_gas_data",
-    "dataland_backend.models.data_type_enum",
-    "dataland_backend.models.qa_status",
-    "dataland_community",
-    "dataland_documents",
-    "dataland_qa",
-    "dataland_users",
-]
-
-
-
-class _DataTypeEnum(str, enum.Enum):
-    """Stand-in with the same members as the generated dataland_backend DataTypeEnum."""
-
-    SFDR = "sfdr"
-    EUTAXONOMY_MINUS_FINANCIALS = "eutaxonomy-financials"
-    EUTAXONOMY_MINUS_NON_MINUS_FINANCIALS = "eutaxonomy-non-financials"
-    NUCLEAR_MINUS_AND_MINUS_GAS = "nuclear-and-gas"
-    LKSG = "lksg"
-    PCAF = "pcaf"
-
-
-class _QaStatus(str, enum.Enum):
-    """Stand-in with the same members as the generated dataland_backend QaStatus."""
-
-    PENDING = "Pending"
-    ACCEPTED = "Accepted"
-    REJECTED = "Rejected"
-
-
-#: True when the real generated clients are installed (local dev environment); then they are used by all tests
-USING_REAL_CLIENTS = True
-try:
-    importlib.import_module("dataland_backend")
-except ImportError:
-    USING_REAL_CLIENTS = False
-    for module_name in _GENERATED_MODULES:
-        sys.modules[module_name] = MagicMock(name=module_name)
-    # Enums must be real enums, otherwise nothing that iterates or compares them can be tested
-    sys.modules["dataland_backend.models.data_type_enum"].DataTypeEnum = _DataTypeEnum
-    sys.modules["dataland_backend.models.qa_status"].QaStatus = _QaStatus
+from fastmcp import Client
 
 KEYCLOAK_ENV = {
     "KEYCLOAK_BASE_URL": "https://dataland.example/keycloak",
@@ -73,16 +21,35 @@ KEYCLOAK_ENV = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _production_environment(monkeypatch):
+    """Tests run against the default Dataland environment unless they configure another one."""
+    monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
+
+
 @pytest.fixture
 def keycloak_env(monkeypatch, tmp_path):
     """Sets the complete OAuth configuration the hosted server needs.
 
     The OAuth proxy keeps its state on disk below fastmcp's home directory; every test gets a fresh one.
     """
-    import fastmcp
-
     for name, value in KEYCLOAK_ENV.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("MCP_ALLOWED_REDIRECT_URIS", raising=False)
     monkeypatch.setattr(fastmcp.settings, "home", tmp_path / "fastmcp")
     return dict(KEYCLOAK_ENV)
+
+
+def call_tool(mcp_server, name: str, arguments: dict[str, Any] | None = None):
+    """Calls a tool like an MCP client does (in memory, without authentication) and returns the result."""
+
+    async def call():
+        async with Client(mcp_server.app) as client:
+            return await client.call_tool(name, arguments or {}, raise_on_error=False)
+
+    return asyncio.run(call())
+
+
+def error_text(result) -> str:
+    assert result.is_error, f"expected an error result, got {result}"
+    return result.content[0].text

@@ -1,56 +1,63 @@
-"""Tests for auth.py (Keycloak OAuthProxy configuration)."""
+"""Tests for the configuration of the Keycloak OAuth proxy (auth.py).
+
+The security properties of the OAuth flow are tested end to end in test_oauth_security.py.
+"""
+
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from fastmcp.server.auth import OAuthProxy
-from fastmcp.server.auth.providers.jwt import JWTVerifier
 
+import auth
 from auth import build_keycloak_auth
 
 from .conftest import KEYCLOAK_ENV
-
-REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
-
-
-def test_builds_oauth_proxy_against_keycloak_realm(keycloak_env):
-    auth = build_keycloak_auth()
-
-    assert isinstance(auth, OAuthProxy)
-    assert auth._upstream_authorization_endpoint == f"{REALM_URL}/protocol/openid-connect/auth"
-    assert auth._upstream_token_endpoint == f"{REALM_URL}/protocol/openid-connect/token"
-    assert auth._upstream_client_id == "dataland-mcp"
-    assert auth._upstream_client_secret.get_secret_value() == "super-secret-value"
+from .oauth_flow import CLAUDE_CALLBACK, PUBLIC_BASE_URL, REALM_URL, hosted_server
 
 
-def test_redirect_uri_is_the_callback_registered_in_keycloak(keycloak_env):
-    auth = build_keycloak_auth()
-
-    assert auth._redirect_path == "/auth/callback"
-    assert str(auth.base_url).rstrip("/") == "https://mcp.dataland.example"
-
-
-def test_pkce_is_forwarded_to_keycloak(keycloak_env):
-    assert build_keycloak_auth()._forward_pkce is True
-
-
-def test_tokens_are_verified_like_the_dataland_backend_does(keycloak_env):
+def test_keycloak_tokens_are_verified_like_the_dataland_backend_does(keycloak_env):
     """The backend checks issuer, signature and expiry. The audience is not checked there, so not here either."""
-    verifier = build_keycloak_auth()._token_validator
+    with patch.object(auth, "JWTVerifier") as verifier:
+        build_keycloak_auth()
 
-    assert isinstance(verifier, JWTVerifier)
-    assert verifier.jwks_uri == f"{REALM_URL}/protocol/openid-connect/certs"
-    assert verifier.issuer == REALM_URL
-    assert verifier.audience is None
+    verifier.assert_called_once_with(
+        jwks_uri=f"{REALM_URL}/protocol/openid-connect/certs", issuer=REALM_URL, audience=None
+    )
 
 
 def test_trailing_slashes_in_urls_are_ignored(monkeypatch, keycloak_env):
     monkeypatch.setenv("KEYCLOAK_BASE_URL", "https://dataland.example/keycloak/")
     monkeypatch.setenv("MCP_PUBLIC_BASE_URL", "https://mcp.dataland.example/")
 
-    auth = build_keycloak_auth()
+    with patch.object(auth, "JWTVerifier") as verifier:
+        build_keycloak_auth()
 
     # A double slash would make the issuer differ from the one Keycloak puts into its tokens
-    assert auth._token_validator.issuer == REALM_URL
-    assert "//realms" not in auth._upstream_token_endpoint
+    assert verifier.call_args.kwargs["issuer"] == REALM_URL
+
+
+def test_login_is_forwarded_to_the_keycloak_realm_with_pkce(keycloak_env):
+    with hosted_server() as server:
+        pending = server.open_consent_page()
+        approved = server.approve(pending)
+
+    login = urlsplit(approved.headers["location"])
+    params = parse_qs(login.query)
+    assert f"{login.scheme}://{login.netloc}{login.path}" == f"{REALM_URL}/protocol/openid-connect/auth"
+    assert params["client_id"] == ["dataland-mcp"]
+    assert params["redirect_uri"] == [f"{PUBLIC_BASE_URL}/auth/callback"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["code_challenge"][0]
+
+
+def test_keycloak_code_is_exchanged_at_the_realm_token_endpoint(keycloak_env):
+    with hosted_server() as server:
+        server.log_in(server.keycloak_token(), CLAUDE_CALLBACK)
+        exchange = server.keycloak_client.fetch_token.call_args.kwargs
+
+    assert exchange["url"] == f"{REALM_URL}/protocol/openid-connect/token"
+    assert exchange["redirect_uri"] == f"{PUBLIC_BASE_URL}/auth/callback"
+    assert exchange["code_verifier"]
 
 
 @pytest.mark.parametrize("missing", sorted(KEYCLOAK_ENV))

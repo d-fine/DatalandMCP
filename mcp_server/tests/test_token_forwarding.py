@@ -1,18 +1,18 @@
-"""Tests for the per-user token forwarding (server.py, dataland_client.py, dataland_mcp.py)."""
+"""Tests for the per-user Dataland clients: which token reaches the Dataland API (server.py, dataland_client.py,
+dataland_mcp.py)."""
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-import dataland_client
 import dataland_mcp
 import server
 from dataland_client import DatalandClient, build_client_from_token
 from server import DatalandMCPServer
 
+from .conftest import call_tool, error_text
 from .oauth_flow import INITIALIZE, MCP_HEADERS, REALM_URL, hosted_server
 
 EXPECTED_TOOLS = {
@@ -35,12 +35,6 @@ EXPECTED_TOOLS = {
 }
 
 
-def _as_request_of(token: str | None):
-    """Pretends that the current request was authenticated with the given access token."""
-    access_token = SimpleNamespace(token=token) if token is not None else None
-    return patch.object(server, "get_access_token", return_value=access_token)
-
-
 # --- building the client ---------------------------------------------------------------------------------------------
 
 
@@ -51,72 +45,89 @@ def test_client_is_built_from_the_given_token():
     assert client.dataland_url == "https://dataland.com"
 
 
-def test_every_generated_client_authenticates_with_the_token_as_bearer_token():
+@pytest.mark.parametrize(
+    ("api_client", "host"),
+    [
+        ("backend_client", "https://dataland.com/api"),
+        ("users_client", "https://dataland.com/users"),
+        ("data_sourcing_client", "https://dataland.com/data-sourcing"),
+    ],
+)
+def test_every_generated_client_authenticates_with_the_token_as_bearer_token(api_client, host):
+    configuration = getattr(DatalandClient("https://dataland.com", "user-token"), api_client).configuration
+
+    assert configuration.access_token == "user-token"
+    assert configuration.host == host
+
+
+def test_api_clients_are_created_once_per_client():
     client = DatalandClient("https://dataland.com", "user-token")
 
-    with patch.object(dataland_client.dataland_backend, "Configuration") as configuration, patch.object(
-        dataland_client.dataland_backend, "ApiClient"
-    ):
-        _ = client.backend_client
-
-    configuration.assert_called_once_with(access_token="user-token", host="https://dataland.com/api")
+    assert client.sfdr_api.api_client is client.lksg_api.api_client is client.backend_client
+    assert client.company_api is client.company_api
 
 
-# --- per request client selection ------------------------------------------------------------------------------------
+def test_connections_are_shared_between_users_but_tokens_are_not():
+    alice = DatalandClient("https://dataland.com", "alice-token")
+    bob = DatalandClient("https://dataland.com", "bob-token")
+
+    assert alice.backend_client.rest_client.pool_manager is bob.backend_client.rest_client.pool_manager
+    assert alice.backend_client.configuration.access_token == "alice-token"
+    assert bob.backend_client.configuration.access_token == "bob-token"
 
 
-def test_request_uses_the_token_of_the_caller():
-    mcp_server = DatalandMCPServer()
-
-    with _as_request_of("alice-token"), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    (client,) = utils.call_args.args
-    assert client.api_key == "alice-token"
+# --- target Dataland environment -------------------------------------------------------------------------------------
 
 
-def test_two_callers_get_two_independent_clients():
-    mcp_server = DatalandMCPServer()
+def test_backend_defaults_to_production():
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
 
+
+def test_backend_can_be_pointed_at_another_environment(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
+
+    client = build_client_from_token("user-token")
+
+    assert client.backend_client.configuration.host == "https://clone.dataland.com/api"
+    assert client.api_key == "user-token"
+
+
+def test_empty_base_url_means_production(monkeypatch):
+    monkeypatch.setenv("DATALAND_BASE_URL", "")
+
+    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
+
+
+# --- local stdio mode ------------------------------------------------------------------------------------------------
+
+
+def _recording_utils(seen: list):
+    def fake_utils(client):
+        seen.append(client.api_key)
+        utils = MagicMock()
+        utils.get_available_company_reports.return_value = {"companyName": "BASF SE"}
+        return utils
+
+    return fake_utils
+
+
+def test_stdio_mode_calls_dataland_with_the_api_key():
+    mcp_server = DatalandMCPServer(fallback_client=DatalandClient("https://dataland.com", "shared-api-key"))
+    seen: list = []
+
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils(seen)):
+        result = call_tool(mcp_server, "Company_Available_Reports", {"company_name": "BASF SE"})
+
+    assert not result.is_error
+    assert seen == ["shared-api-key"]
+
+
+def test_request_without_token_and_without_api_key_is_refused():
     with patch.object(server, "DatalandMCPUtils") as utils:
-        with _as_request_of("alice-token"):
-            mcp_server._utils_for_request()
-        with _as_request_of("bob-token"):
-            mcp_server._utils_for_request()
+        result = call_tool(DatalandMCPServer(), "Company_Available_Reports", {"company_name": "BASF SE"})
 
-    alice_client, bob_client = (call.args[0] for call in utils.call_args_list)
-    assert alice_client is not bob_client
-    assert (alice_client.api_key, bob_client.api_key) == ("alice-token", "bob-token")
-
-
-def test_user_token_wins_over_the_fallback_client():
-    fallback = DatalandClient("https://dataland.com", "shared-api-key")
-    mcp_server = DatalandMCPServer(fallback_client=fallback)
-
-    with _as_request_of("alice-token"), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    assert utils.call_args.args[0].api_key == "alice-token"
-
-
-def test_request_without_token_and_without_fallback_is_refused():
-    mcp_server = DatalandMCPServer()
-
-    with _as_request_of(None), patch.object(server, "DatalandMCPUtils") as utils:
-        with pytest.raises(RuntimeError, match="No access token"):
-            mcp_server._utils_for_request()
-
+    assert "Not logged in" in error_text(result)
     utils.assert_not_called()
-
-
-def test_fallback_client_is_only_used_without_a_token_in_stdio_mode():
-    fallback = DatalandClient("https://dataland.com", "shared-api-key")
-    mcp_server = DatalandMCPServer(fallback_client=fallback)
-
-    with _as_request_of(None), patch.object(server, "DatalandMCPUtils") as utils:
-        mcp_server._utils_for_request()
-
-    assert utils.call_args.args[0] is fallback
 
 
 # --- startup wiring --------------------------------------------------------------------------------------------------
@@ -127,13 +138,14 @@ def test_hosted_mode_requires_oauth_and_never_uses_a_shared_api_key(monkeypatch,
     monkeypatch.setenv("DATALAND_API_KEY", "shared-api-key")
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", f"--transport={transport}"])
 
-    with patch.object(dataland_mcp, "build_keycloak_auth", return_value="auth") as build_auth, patch.object(
-        dataland_mcp, "DatalandMCPServer"
-    ) as mcp_server:
+    with (
+        patch.object(dataland_mcp, "build_keycloak_auth", return_value="auth") as build_auth,
+        patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server,
+    ):
         dataland_mcp.main()
 
     build_auth.assert_called_once()
-    mcp_server.assert_called_once_with(auth="auth", fallback_client=None)
+    mcp_server.assert_called_once_with(auth="auth")
 
 
 def test_hosted_mode_refuses_to_start_without_oauth_configuration(monkeypatch):
@@ -141,23 +153,31 @@ def test_hosted_mode_refuses_to_start_without_oauth_configuration(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", "--transport=streamable-http"])
 
-    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server:
-        with pytest.raises(RuntimeError):
-            dataland_mcp.main()
+    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server, pytest.raises(RuntimeError):
+        dataland_mcp.main()
 
     mcp_server.assert_not_called()
 
 
-def test_stdio_mode_uses_the_api_key_as_fallback(monkeypatch):
+def test_stdio_mode_uses_the_api_key(monkeypatch):
     monkeypatch.setenv("DATALAND_API_KEY", "shared-api-key")
     monkeypatch.setattr("sys.argv", ["dataland_mcp.py", "--transport=stdio"])
 
     with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server:
         dataland_mcp.main()
 
-    kwargs = mcp_server.call_args.kwargs
-    assert kwargs["auth"] is None
-    assert kwargs["fallback_client"].api_key == "shared-api-key"
+    assert mcp_server.call_args.kwargs["fallback_client"].api_key == "shared-api-key"
+
+
+def test_stdio_mode_refuses_to_start_without_api_key(monkeypatch):
+    monkeypatch.delenv("DATALAND_API_KEY", raising=False)
+    monkeypatch.setattr("sys.argv", ["dataland_mcp.py"])
+
+    with patch.object(dataland_mcp, "DatalandMCPServer") as mcp_server, pytest.raises(SystemExit) as exit_:
+        dataland_mcp.main()
+
+    assert "DATALAND_API_KEY" in str(exit_.value.code)
+    mcp_server.assert_not_called()
 
 
 # --- the tool offering -----------------------------------------------------------------------------------------------
@@ -175,8 +195,8 @@ def test_tool_list_is_unchanged():
 @pytest.fixture
 def hosted_app(keycloak_env):
     """The hosted server with Keycloak replaced by a locally generated key (see oauth_flow.py)."""
-    with hosted_server() as server:
-        yield server
+    with hosted_server() as hosted:
+        yield hosted
 
 
 def test_health_is_public(hosted_app):
@@ -223,20 +243,14 @@ def test_tool_call_reaches_the_backend_with_the_keycloak_token_of_the_caller(hos
     bob_keycloak = hosted_app.keycloak_token(subject="bob")
     alice = hosted_app.log_in(alice_keycloak)["access_token"]
     bob = hosted_app.log_in(bob_keycloak)["access_token"]
-    tokens_seen_by_the_backend = []
+    seen: list = []
 
-    def fake_utils(client):
-        tokens_seen_by_the_backend.append(client.api_key)
-        utils = MagicMock()
-        utils.get_available_company_reports.return_value = {"reports_for": client.api_key[-8:]}
-        return utils
-
-    with patch.object(server, "DatalandMCPUtils", side_effect=fake_utils):
+    with patch.object(server, "DatalandMCPUtils", side_effect=_recording_utils(seen)):
         hosted_app.call_tool(alice, "Company_Available_Reports", {"company_name": "BASF SE"})
         hosted_app.call_tool(bob, "Company_Available_Reports", {"company_name": "BASF SE"})
 
-    # The backend gets the Keycloak tokens, never the tokens the connectors hold
-    assert tokens_seen_by_the_backend == [alice_keycloak, bob_keycloak]
+    # The Dataland API gets the Keycloak tokens, never the tokens the connectors hold
+    assert seen == [alice_keycloak, bob_keycloak]
 
 
 def test_whoami_shows_the_keycloak_user(hosted_app):
@@ -252,38 +266,3 @@ def test_whoami_shows_the_keycloak_user(hosted_app):
     text = json.dumps(result)
     assert "alice" in text and "ROLE_USER" in text and "user-id-1" in text
     assert keycloak_token not in text
-
-
-# --- target Dataland environment -------------------------------------------------------------------------------------
-
-
-def test_backend_defaults_to_production(monkeypatch):
-    monkeypatch.delenv("DATALAND_BASE_URL", raising=False)
-
-    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
-
-
-def test_backend_can_be_pointed_at_another_environment(monkeypatch):
-    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com/")
-
-    client = build_client_from_token("user-token")
-
-    assert client.dataland_url == "https://clone.dataland.com"
-    assert client.api_key == "user-token"
-
-
-def test_empty_base_url_means_production(monkeypatch):
-    monkeypatch.setenv("DATALAND_BASE_URL", "")
-
-    assert build_client_from_token("user-token").dataland_url == "https://dataland.com"
-
-
-def test_source_links_point_to_the_configured_environment(monkeypatch):
-    from dataland_backend.models.data_type_enum import DataTypeEnum
-    from server_utils import DatalandMCPUtils
-
-    monkeypatch.setenv("DATALAND_BASE_URL", "https://clone.dataland.com")
-
-    url = DatalandMCPUtils.construct_data_url("abc", "2024", DataTypeEnum.SFDR)
-
-    assert url.startswith("https://clone.dataland.com/companies/abc/")

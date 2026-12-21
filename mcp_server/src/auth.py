@@ -25,20 +25,21 @@ Redirect URIs:
 from __future__ import annotations
 
 import os
-from typing import NamedTuple, Optional, Sequence
+from collections.abc import Sequence
+from typing import NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
 import fastmcp
 from fastmcp.server.auth import OAuthProxy, TokenVerifier
 from fastmcp.server.auth.oauth_proxy import ProxyDCRClient
 from fastmcp.server.auth.providers.jwt import JWTVerifier
-from mcp.server.auth.provider import RegistrationError
 from key_value.aio.protocols import AsyncKeyValue
 from key_value.aio.stores.disk import DiskStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+from mcp.server.auth.provider import RegistrationError
 from mcp.shared.auth import OAuthClientInformationFull
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, Response
+from starlette.responses import HTMLResponse, RedirectResponse
 
 #: Callback URLs of the supported MCP clients, used if MCP_ALLOWED_REDIRECT_URIS is not set.
 DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
@@ -68,7 +69,7 @@ def _require_env(name: str) -> str:
 class _RedirectUriPattern(NamedTuple):
     scheme: str
     host: str
-    port: Optional[int]
+    port: int | None
     any_port: bool
     path: str
     path_is_prefix: bool
@@ -116,7 +117,7 @@ class RedirectUriPolicy:
         return _RedirectUriPattern(parts.scheme, parts.hostname, parts.port, any_port, path, path_is_prefix)
 
     @staticmethod
-    def _split(uri: str) -> Optional[SplitResult]:
+    def _split(uri: str) -> SplitResult | None:
         try:
             parts = urlsplit(uri)
             _ = parts.port  # raises ValueError for an invalid port
@@ -187,7 +188,7 @@ class KeycloakOAuthProxy(OAuthProxy):
         super().__init__(**kwargs)
         self._redirect_uri_policy = redirect_uri_policy
 
-    def _check_redirect_uris(self, client: OAuthClientInformationFull) -> Optional[str]:
+    def _check_redirect_uris(self, client: OAuthClientInformationFull) -> str | None:
         """Returns the first redirect URI that is not allowed, or None if all are allowed."""
         for uri in client.redirect_uris or []:
             if not self._redirect_uri_policy.allows(str(uri)):
@@ -205,7 +206,7 @@ class KeycloakOAuthProxy(OAuthProxy):
             )
         await super().register_client(client_info)
 
-    async def _submit_consent(self, request: Request) -> Response:
+    async def _submit_consent(self, request: Request) -> RedirectResponse | HTMLResponse:
         if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
             return _consent_error("The approval was not sent from the consent page.")
         form = await request.form()  # cached by Starlette, the parent reads the same form again
@@ -214,7 +215,7 @@ class KeycloakOAuthProxy(OAuthProxy):
             return _consent_error("The approval was not sent from the consent page shown in this browser.")
         return await super()._submit_consent(request)
 
-    async def get_client(self, client_id: str) -> Optional[OAuthClientInformationFull]:
+    async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         client = await super().get_client(client_id)
         if client is None:
             return None
@@ -228,7 +229,7 @@ class KeycloakOAuthProxy(OAuthProxy):
         return client
 
 
-def _consent_error(message: str) -> Response:
+def _consent_error(message: str) -> HTMLResponse:
     return HTMLResponse(
         f"<h1>Error</h1><p>{message} Please start the connection again from your MCP client.</p>", status_code=403
     )
@@ -253,7 +254,7 @@ def _oauth_state_store(jwt_signing_key: str) -> AsyncKeyValue:
     )
 
 
-def build_keycloak_auth(token_verifier: Optional[TokenVerifier] = None) -> KeycloakOAuthProxy:
+def build_keycloak_auth(token_verifier: TokenVerifier | None = None) -> KeycloakOAuthProxy:
     """Build a FastMCP OAuthProxy backed by Dataland's Keycloak.
 
     Args:

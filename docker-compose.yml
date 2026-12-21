@@ -60,23 +60,20 @@ services:
       FASTMCP_HOME: /data/fastmcp
       # Dataland environment whose backend is called with the user tokens (must match the Keycloak of KEYCLOAK_BASE_URL)
       DATALAND_BASE_URL: ${DATALAND_BASE_URL:-https://dataland.com}
-      # The API client generator (Java) runs at container start; give it most of the memory limit below
-      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
     volumes:
       - mcp_oauth_state:/data/fastmcp
     # /register and /authorize are reachable without login: cap what a flood of them can take from the VM
-    mem_limit: 2g
-    pids_limit: 512
+    mem_limit: 1g
+    pids_limit: 256
     # Reachable only through the proxy, not published to the host
     expose:
       - "8001"
     healthcheck:
-      test: ["CMD", "/app/healthcheck.sh"]
+      test: ["CMD", "python", "/app/healthcheck.py"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # On start the container generates the API clients and installs its dependencies
-      start_period: 300s
+      start_period: 30s
     networks:
       - internal
     logging:

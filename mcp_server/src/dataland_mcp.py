@@ -1,44 +1,53 @@
-"""This is the main module that runs the Dataland MCP server."""
-
-__version__ = "0.0.1"
+"""Entry point of the Dataland MCP server."""
 
 import argparse
+import logging
 import os
+import sys
+import warnings
 
-from auth import build_keycloak_auth
-from server import DatalandMCPServer
-from dataland_client import PRODUCTION_INSTANCE, build_client_from_token
+from authlib.deprecate import AuthlibDeprecationWarning
+
+# fastmcp 2.13 still uses deprecated authlib modules; authlib forces these warnings on, they are not actionable here
+warnings.filterwarnings("ignore", category=AuthlibDeprecationWarning)
+
+from auth import build_keycloak_auth  # noqa: E402
+from dataland_client import build_client_from_token  # noqa: E402
+from server import DatalandMCPServer  # noqa: E402
+
+HOSTED_TRANSPORTS = {"http", "streamable-http"}
+
+
+def configure_logging() -> None:
+    """One logfmt-like line per event on stderr (stdout is the protocol channel in stdio mode)."""
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s level=%(levelname)s logger=%(name)s %(message)s",
+        stream=sys.stderr,
+    )
 
 
 def main() -> None:
-    # Pass arguments to define transport type (e.g. stdio, streamable-http), etc.
-    parser = argparse.ArgumentParser(description="Run Dataland MCP server")
-    parser.add_argument(
-        "--transport",
-        dest="transport",
-        choices=["stdio", "streamable-http", "http"],
-        default="stdio"
-    )
-    parser.add_argument("--host", dest="host", default=None)
-    parser.add_argument("--port", dest="port", type=int, default=None)
+    parser = argparse.ArgumentParser(description="Run the Dataland MCP server")
+    parser.add_argument("--transport", choices=["stdio", "streamable-http", "http"], default="stdio")
+    parser.add_argument("--host", default="127.0.0.1", help="Only for streamable-http")
+    parser.add_argument("--port", type=int, default=8001, help="Only for streamable-http")
     args = parser.parse_args()
+    configure_logging()
 
-    transport = (args.transport or "stdio").strip().lower()
-
-    auth = None
-    fallback_client = None
-    if transport in {"http", "streamable-http"}:
-        # Hosted mode: per-user authorization via Keycloak OAuth. Each tool call forwards the
-        # caller's access token to the Dataland backend.
-        auth = build_keycloak_auth()
+    if args.transport in HOSTED_TRANSPORTS:
+        # Hosted mode: per-user authorization via Keycloak OAuth; every tool call uses the caller's token.
+        mcp_server = DatalandMCPServer(auth=build_keycloak_auth())
     else:
-        # Local/dev stdio mode: fall back to a shared API key if one is configured.
-        api_key = os.getenv(PRODUCTION_INSTANCE.api_key_env)
-        if api_key:
-            fallback_client = build_client_from_token(api_key)
-
-    dataland_mcp = DatalandMCPServer(auth=auth, fallback_client=fallback_client)
-    dataland_mcp.run(transport, args.host, args.port)
+        # Local stdio mode: all calls use the API key of the developer.
+        api_key = os.getenv("DATALAND_API_KEY")
+        if not api_key:
+            sys.exit(
+                "DATALAND_API_KEY is not set. The stdio mode calls Dataland with this API key "
+                "(see https://github.com/d-fine/Dataland/wiki/Use-the-API)."
+            )
+        mcp_server = DatalandMCPServer(fallback_client=build_client_from_token(api_key))
+    mcp_server.run(args.transport, args.host, args.port)
 
 
 if __name__ == "__main__":

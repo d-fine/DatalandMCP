@@ -1,42 +1,65 @@
-# Use Ubuntu base image and install both OpenJDK and Python 3.13
-FROM eclipse-temurin:21.0.7_6-jre-alpine AS base
+# syntax=docker/dockerfile:1
+#
+# Image of the Dataland MCP server.
+#
+#   clients  generates the Dataland API clients from the OpenAPI specs of DATALAND_BASE_URL (needs Java)
+#   build    installs the locked dependencies into /app/.venv
+#   test     unit tests, linter and type checker against the generated clients (CI: --target test)
+#   runtime  slim Python image with the virtualenv and the sources, runs as an unprivileged user
+#
+# Build arguments:
+#   DATALAND_BASE_URL  Dataland environment whose API the clients are generated for. Use the environment the server
+#                      will call (the DATALAND_BASE_URL of the deployment).
 
-# Set working directory
+ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+ARG JAVA_IMAGE=eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+ARG PDM_VERSION=2.29.8
+
+FROM ${JAVA_IMAGE} AS clients
+ARG DATALAND_BASE_URL=https://dataland.com
+WORKDIR /build
+COPY bin/generate_dataland_api_clients.sh bin/
+RUN DATALAND_BASE_URL="${DATALAND_BASE_URL}" OPENAPI_GENERATOR_JAR=/tmp/openapi-generator-cli.jar \
+    bash bin/generate_dataland_api_clients.sh
+
+FROM ${PYTHON_IMAGE} AS build
+ARG PDM_VERSION
+ENV PDM_CHECK_UPDATE=false PIP_DISABLE_PIP_VERSION_CHECK=1
+RUN pip install --no-cache-dir "pdm==${PDM_VERSION}"
 WORKDIR /app
+COPY pyproject.toml pdm.lock README.md ./
+COPY --from=clients /build/clients ./clients
+# Exactly the locked versions; never re-resolve. Precompiled bytecode: the generated clients are large and the
+# unprivileged runtime user cannot write .pyc files, so they would otherwise be compiled on every start.
+RUN pdm install --prod --frozen-lockfile --no-editable \
+    && .venv/bin/python -m compileall -q -j 0 .venv/lib
 
-# Install Python 3.13 and other dependencies (Java already included in base image)
-RUN apk add --no-cache \
-    git \
-    build-base \
-    curl \
-    sed \
-    python3 \
-    py3-pip \
-    bash \
-    dos2unix
+FROM build AS test
+RUN pdm install --frozen-lockfile --no-editable --group test
+COPY src ./src
+COPY tests ./tests
+RUN .venv/bin/ruff check src tests \
+    && .venv/bin/ruff format --check src tests \
+    && .venv/bin/mypy \
+    && .venv/bin/pytest -q -p no:cacheprovider
 
-# Install PDM
-RUN python3 -m pip install --break-system-packages pdm
-
-# Copy project files
-# The lockfile is required: without it pdm resolves the newest dependency versions at container start, which
-# breaks the server (e.g. pydantic >= 2.12 is incompatible with the pinned mcp/fastmcp versions)
-COPY pyproject.toml pdm.lock /app/
-COPY README.md /app/
-COPY bin/ /app/bin/
-COPY src/ /app/src/
-COPY entrypoint.sh /app/entrypoint.sh
-COPY healthcheck.sh /app/healthcheck.sh
-
-# Fix line endings and make scripts executable
-RUN dos2unix /app/entrypoint.sh /app/healthcheck.sh /app/bin/*.sh && \
-    chmod +x /app/bin/*.sh && chmod +x /app/healthcheck.sh && chmod +x /app/entrypoint.sh
-
-# Set environment variables
-ENV PYTHONPATH=/app/src
-
-# Expose the MCP server port (reachable only via the reverse proxy, not published to the host)
+FROM ${PYTHON_IMAGE} AS runtime
+RUN useradd --system --uid 10001 --user-group --home-dir /app --no-create-home mcp \
+    && mkdir -p /data/fastmcp && chown mcp:mcp /data/fastmcp
+WORKDIR /app
+COPY --from=build /app/.venv ./.venv
+COPY src ./src
+COPY healthcheck.py ./
+RUN .venv/bin/python -m compileall -q src
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONPATH=/app/src \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    FASTMCP_HOME=/data/fastmcp
+# Encrypted OAuth state (registered clients, Keycloak tokens); must survive restarts
+VOLUME /data/fastmcp
+USER mcp
+# Reachable only via the reverse proxy, not published to the host
 EXPOSE 8001
-
-# Install dependencies and run mcp server
-ENTRYPOINT ["/app/entrypoint.sh"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 CMD ["python", "/app/healthcheck.py"]
+ENTRYPOINT ["python", "src/dataland_mcp.py", "--transport=streamable-http", "--host=0.0.0.0", "--port=8001"]

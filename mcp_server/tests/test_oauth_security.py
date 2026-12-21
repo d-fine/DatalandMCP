@@ -7,10 +7,9 @@ import base64
 import json
 
 import pytest
+from fastmcp.server.auth.providers.jwt import RSAKeyPair
 
 from auth import DEFAULT_ALLOWED_REDIRECT_URIS, RedirectUriPolicy, allowed_redirect_uris_from_env, build_keycloak_auth
-
-from fastmcp.server.auth.providers.jwt import RSAKeyPair
 
 from .oauth_flow import CLAUDE_CALLBACK, INITIALIZE, MCP_HEADERS, PUBLIC_BASE_URL, REALM_URL, hosted_server
 
@@ -320,7 +319,11 @@ def test_after_a_key_change_users_log_in_again_instead_of_getting_errors(monkeyp
         old_client = restarted.authorize(tokens["client_id"], CLAUDE_CALLBACK, "x" * 43)
         refresh = restarted.client.post(
             "/token",
-            data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": tokens["client_id"]},
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": tokens["client_id"],
+            },
         )
 
     assert old_token.status_code == 401

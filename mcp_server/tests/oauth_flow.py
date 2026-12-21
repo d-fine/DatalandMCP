@@ -11,9 +11,9 @@ import hashlib
 import json
 import re
 import secrets
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -51,6 +51,8 @@ class HostedServer:
     key_pair: RSAKeyPair
     #: What the mocked Keycloak token endpoint returns for the next code exchange
     keycloak_tokens: dict
+    #: The mocked client the proxy uses to call Keycloak's token endpoint
+    keycloak_client: AsyncMock
 
     def keycloak_token(self, subject: str = "alice", **kwargs) -> str:
         """A Keycloak access token as the realm would issue it."""
@@ -82,7 +84,7 @@ class HostedServer:
             follow_redirects=False,
         )
 
-    def open_consent_page(self, redirect_uri: str = CLAUDE_CALLBACK) -> "PendingLogin":
+    def open_consent_page(self, redirect_uri: str = CLAUDE_CALLBACK) -> PendingLogin:
         """Registers a client, starts the authorization and opens the consent page in the (test) browser."""
         registered = self.register(redirect_uri)
         assert registered.status_code == 201, registered.text
@@ -106,7 +108,7 @@ class HostedServer:
             csrf_token=_hidden_input(consent_page.text, "csrf_token"),
         )
 
-    def approve(self, pending: "PendingLogin", headers: dict | None = None):
+    def approve(self, pending: PendingLogin, headers: dict | None = None):
         """Submits the approval on the consent page."""
         return self.client.post(
             "/consent",
@@ -196,14 +198,12 @@ def rpc_result(response) -> dict:
     """Both JSON and server-sent-event bodies are possible for streamable-http."""
     if response.headers["content-type"].startswith("text/event-stream"):
         data_line = next(line for line in response.text.splitlines() if line.startswith("data:"))
-        return json.loads(data_line[len("data:"):])
+        return json.loads(data_line[len("data:") :])
     return response.json()
 
 
 def _hidden_input(html: str, name: str) -> str:
-    match = re.search(rf'name="{name}"\s+value="([^"]*)"', html) or re.search(
-        rf'value="([^"]*)"\s+name="{name}"', html
-    )
+    match = re.search(rf'name="{name}"\s+value="([^"]*)"', html) or re.search(rf'value="([^"]*)"\s+name="{name}"', html)
     assert match, f"hidden input {name} not found on the consent page"
     return match.group(1)
 
@@ -222,6 +222,14 @@ def hosted_server(key_pair: RSAKeyPair | None = None, **server_kwargs) -> Iterat
     fake_keycloak_client = AsyncMock()
     fake_keycloak_client.fetch_token.side_effect = lambda **_: dict(keycloak_tokens)
     fake_keycloak_client.refresh_token.side_effect = lambda *_, **__: dict(keycloak_tokens)
-    with patch("fastmcp.server.auth.oauth_proxy.AsyncOAuth2Client", return_value=fake_keycloak_client):
-        with TestClient(mcp_server.app.http_app(transport="streamable-http"), base_url=PUBLIC_BASE_URL) as client:
-            yield HostedServer(client=client, key_pair=key_pair, keycloak_tokens=keycloak_tokens)
+    # The only replaced part of the flow: the HTTP client the proxy calls Keycloak's token endpoint with
+    with (
+        patch("fastmcp.server.auth.oauth_proxy.AsyncOAuth2Client", return_value=fake_keycloak_client),
+        TestClient(mcp_server.app.http_app(transport="streamable-http"), base_url=PUBLIC_BASE_URL) as client,
+    ):
+        yield HostedServer(
+            client=client,
+            key_pair=key_pair,
+            keycloak_tokens=keycloak_tokens,
+            keycloak_client=fake_keycloak_client,
+        )

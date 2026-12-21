@@ -1,75 +1,52 @@
 #!/usr/bin/env bash
-if ! grep -q "DatalandMCP" pyproject.toml; then
-  echo "Please ensure that you call this script from the root of the python project (i.e., using ./bin/generate_dataland_api_clients.sh)"
-  exit 1
+# Generates the Python clients of the Dataland APIs the MCP server uses (backend, users, data sourcing) from the
+# public OpenAPI specs of a Dataland environment into ./clients.
+#
+# Runs at image build time (see Dockerfile) and for local development. Needs Java and curl.
+#
+#   DATALAND_BASE_URL       Dataland environment to take the specs from (default https://dataland.com). Use the
+#                           same environment the server will call, otherwise the clients may not match its API.
+#   OPENAPI_GENERATOR_JAR   Path of the openapi-generator-cli jar (default ./clients/openapi-generator-cli.jar);
+#                           downloaded from Maven Central and checked against its SHA-256 if it does not exist.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+OPENAPI_GENERATOR_VERSION="7.7.0"
+OPENAPI_GENERATOR_SHA256="3a757276c31d249a4f06a14651b1ff1f1a5cf46e110a70adcc4a6a2834f85561"
+
+base_url="${DATALAND_BASE_URL:-https://dataland.com}"
+base_url="${base_url%/}"
+jar="${OPENAPI_GENERATOR_JAR:-./clients/openapi-generator-cli.jar}"
+spec_dir="$(mktemp -d)"
+trap 'rm -rf "$spec_dir"' EXIT
+
+mkdir -p ./clients
+
+if [[ ! -f "$jar" ]]; then
+  echo "Downloading openapi-generator-cli ${OPENAPI_GENERATOR_VERSION}..."
+  mkdir -p "$(dirname "$jar")"
+  curl -fsSL --retry 3 -o "$jar.tmp" \
+    "https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/${OPENAPI_GENERATOR_VERSION}/openapi-generator-cli-${OPENAPI_GENERATOR_VERSION}.jar"
+  echo "${OPENAPI_GENERATOR_SHA256}  $jar.tmp" | sha256sum -c --quiet -
+  mv "$jar.tmp" "$jar"
 fi
 
-set -euxo pipefail
-mkdir -p "./clients"
-
-function openapi_generator() {
-  if [ ! -f "./clients/openapi-generator-cli.jar" ]; then
-    echo "OpenAPI Generator not found. Downloading..."
-    curl https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/7.7.0/openapi-generator-cli-7.7.0.jar -o ./clients/openapi-generator-cli.jar
-  fi
-  java -jar ./clients/openapi-generator-cli.jar "$@"
+generate() { # directory below ./clients, path prefix of the service, python package name
+  local name="$1" service_path="$2" package="$3"
+  local spec_url="${base_url}/${service_path}/v3/api-docs/public"
+  echo "Generating ${package} from ${spec_url}"
+  curl -fsS --retry 3 --max-time 60 -o "${spec_dir}/${name}.json" "$spec_url"
+  rm -rf "./clients/${name}"
+  java -jar "$jar" generate \
+    -i "${spec_dir}/${name}.json" \
+    -g python \
+    --additional-properties="packageName=${package}" \
+    --type-mappings=date=str \
+    --global-property=apiTests=false,modelTests=false,apiDocs=false,modelDocs=false \
+    -o "./clients/${name}" > /dev/null
 }
 
-# Dataland Backend
-rm -rf ./clients/backend
-openapi_generator generate \
-    -i https://dataland.com/api/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_backend \
-    --type-mappings=date=str \
-    -o './clients/backend'
-
-# Dataland Document Manager
-rm -rf ./clients/documents
-openapi_generator generate \
-    -i https://dataland.com/documents/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_documents \
-    --type-mappings=date=str \
-    -o './clients/documents'
-
-# Dataland QA Service
-rm -rf ./clients/qa
-openapi_generator generate \
-    -i https://dataland.com/qa/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_qa \
-    --type-mappings=date=str \
-    -o './clients/qa'
-
-# Dataland Community Service
-rm -rf ./clients/community
-openapi_generator generate \
-    -i https://dataland.com/community/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_community \
-    --type-mappings=date=str \
-    -o './clients/community'
-    
-# Dataland User Service
-rm -rf ./clients/users
-openapi_generator generate \
-    -i https://dataland.com/users/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_users \
-    --type-mappings=date=str \
-    -o './clients/users'
-
-# Dataland Data Sourcing Service (data requests). OPTIONAL: if this Dataland environment does not (yet) serve the
-# data sourcing API, the server still starts and only the data request tool reports that it is unavailable.
-# It is not part of pyproject.toml / pdm.lock; entrypoint.sh puts it on the PYTHONPATH when it was generated.
-rm -rf ./clients/data-sourcing
-if ! openapi_generator generate \
-    -i https://dataland.com/data-sourcing/v3/api-docs/public \
-    -g python \
-    --additional-properties=packageName=dataland_data_sourcing \
-    --type-mappings=date=str \
-    -o './clients/data-sourcing'; then
-  echo "WARNING: could not generate the data sourcing client; the data request tool will be unavailable."
-  rm -rf ./clients/data-sourcing
-fi
+generate backend api dataland_backend
+generate users users dataland_users
+generate data-sourcing data-sourcing dataland_data_sourcing
