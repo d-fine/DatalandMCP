@@ -84,11 +84,15 @@ class HostedServer:
             follow_redirects=False,
         )
 
-    def open_consent_page(self, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str) -> PendingLogin:
-        """Registers a client, starts the authorization and opens the consent page in the (test) browser."""
-        registered = self.register(redirect_uri, *other_redirect_uris)
-        assert registered.status_code == 201, registered.text
-        client_id = registered.json()["client_id"]
+    def open_consent_page(
+        self, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str, client_id: str | None = None
+    ) -> PendingLogin:
+        """Registers a client (unless client_id is given), starts the authorization and opens the consent page in the
+        (test) browser."""
+        if client_id is None:
+            registered = self.register(redirect_uri, *other_redirect_uris)
+            assert registered.status_code == 201, registered.text
+            client_id = registered.json()["client_id"]
 
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -117,14 +121,23 @@ class HostedServer:
             follow_redirects=False,
         )
 
+    def log_in_with_client(self, keycloak_access_token: str, client_id: str, redirect_uri: str) -> dict:
+        """Like log_in, for an already registered client."""
+        return self.log_in(keycloak_access_token, redirect_uri, client_id=client_id)
+
     def log_in(
-        self, keycloak_access_token: str, redirect_uri: str = CLAUDE_CALLBACK, *other_redirect_uris: str
+        self,
+        keycloak_access_token: str,
+        redirect_uri: str = CLAUDE_CALLBACK,
+        *other_redirect_uris: str,
+        client_id: str | None = None,
     ) -> dict:
-        """Runs registration, authorization, consent, the Keycloak callback and the token exchange.
+        """Runs registration (unless client_id is given), authorization, consent, the Keycloak callback and the token
+        exchange.
 
         Returns the token response the MCP connector receives (plus its client_id).
         """
-        pending = self.open_consent_page(redirect_uri, *other_redirect_uris)
+        pending = self.open_consent_page(redirect_uri, *other_redirect_uris, client_id=client_id)
         client_id, verifier = pending.client_id, pending.code_verifier
 
         approved = self.approve(pending)

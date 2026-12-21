@@ -30,6 +30,7 @@ DEFAULT_POLICY = RedirectUriPolicy(DEFAULT_ALLOWED_REDIRECT_URIS)
         "http://127.0.0.1:33418/",
         "http://127.0.0.1:33418",
         "http://127.0.0.1:33418/callback?session=1",
+        "https://vscode.dev/redirect",
     ],
 )
 def test_callbacks_of_supported_clients_are_allowed(uri):
@@ -50,6 +51,10 @@ def test_callbacks_of_supported_clients_are_allowed(uri):
         "https://chatgpt.com/connector/oauth/../../evil",
         "https://chatgpt.com/connector/oauth/%2e%2e/evil",
         "https://chatgpt.com/connector/other",
+        "https://vscode.dev/redirect/other",
+        "https://vscode.dev/redirect?state=https://evil.example/",
+        "https://insiders.vscode.dev/redirect",
+        "https://github.dev/redirect",
         # glob matching would accept these: user info makes evil.example the real host
         "http://localhost:1@evil.example/callback",
         "http://localhost@evil.example/callback",
@@ -113,10 +118,28 @@ VSCODE_LOOPBACK = "http://127.0.0.1:33418"
 VSCODE_WEB = "https://vscode.dev/redirect"
 
 
-def test_client_with_allowed_and_other_redirect_uris_is_registered_with_the_allowed_ones_only(keycloak_env):
-    """VS Code registers its loopback callback and https://vscode.dev/redirect in one registration."""
+def test_vscode_is_registered_with_both_its_redirect_uris(keycloak_env):
+    """VS Code registers its loopback callback and https://vscode.dev/redirect; it uses the latter when the port is
+    taken or it runs remotely (WSL, SSH, Codespaces)."""
     with hosted_server() as server:
         response = server.register(VSCODE_LOOPBACK, VSCODE_WEB)
+
+    assert response.status_code == 201, response.text
+    assert [uri.rstrip("/") for uri in response.json()["redirect_uris"]] == [VSCODE_LOOPBACK, VSCODE_WEB]
+
+
+@pytest.mark.parametrize("redirect_uri", [VSCODE_LOOPBACK, VSCODE_WEB])
+def test_vscode_can_log_in_through_either_redirect_uri(keycloak_env, redirect_uri):
+    with hosted_server() as server:
+        client_id = server.register(VSCODE_LOOPBACK, VSCODE_WEB).json()["client_id"]
+        tokens = server.log_in_with_client(server.keycloak_token(), client_id, redirect_uri)
+
+    assert tokens["access_token"]
+
+
+def test_client_with_allowed_and_other_redirect_uris_is_registered_with_the_allowed_ones_only(keycloak_env):
+    with hosted_server() as server:
+        response = server.register(VSCODE_LOOPBACK, "https://evil.example/callback")
 
     assert response.status_code == 201, response.text
     assert [uri.rstrip("/") for uri in response.json()["redirect_uris"]] == [VSCODE_LOOPBACK]
@@ -130,13 +153,6 @@ def test_left_out_redirect_uri_cannot_be_used(keycloak_env):
 
     assert response.status_code == 400
     assert "evil.example" not in response.headers.get("location", "")
-
-
-def test_client_registered_with_several_redirect_uris_can_log_in_with_the_allowed_one(keycloak_env):
-    with hosted_server() as server:
-        tokens = server.log_in(server.keycloak_token(), VSCODE_LOOPBACK, VSCODE_WEB)
-
-    assert tokens["access_token"]
 
 
 def test_registration_without_any_allowed_redirect_uri_names_the_rejected_ones(keycloak_env):

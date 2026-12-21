@@ -53,9 +53,13 @@ DEFAULT_ALLOWED_REDIRECT_URIS: tuple[str, ...] = (
     # ChatGPT: the stable redirect and the per-connector redirect
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector/oauth/*",
-    # Local clients (Claude Code, MCP Inspector, ...) on any port
+    # Local clients (Claude Code, MCP Inspector, VS Code on its default port 33418, ...) on any port
     "http://localhost:*",
     "http://127.0.0.1:*",
+    # VS Code when the loopback port is taken or it runs remotely (WSL, SSH, Codespaces, vscode.dev). The page passes
+    # the code only on to the vscode:// / vscode-insiders:// handler of the user's VS Code or to vscode.dev itself;
+    # for any other target (also *.github.dev) it drops the code or answers 400. Checked 2026-12-21.
+    "https://vscode.dev/redirect",
 )
 
 #: Minimum length of MCP_JWT_SIGNING_KEY (e.g. `openssl rand -hex 32` gives 64 characters)
@@ -182,8 +186,8 @@ class KeycloakOAuthProxy(OAuthProxy):
     redirected to one of its registered -- and therefore checked -- redirect URIs.
 
     Redirect URIs outside the policy are left out of the registration rather than failing it: some clients register
-    several URIs at once, e.g. VS Code a loopback callback plus ``https://vscode.dev/redirect``, and use the one that
-    fits where they run. The registration response lists the URIs that were actually registered (RFC 7591, 3.2.1).
+    several URIs at once and use the one that fits where they run. A registration is only rejected if none of its URIs
+    is allowed. The registration response lists the URIs that were actually registered (RFC 7591, 3.2.1).
     Only a registration without any allowed redirect URI is rejected.
 
     The consent page is hardened as well: fastmcp 2.13 only compares the CSRF token of the form with the one stored

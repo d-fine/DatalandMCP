@@ -13,7 +13,8 @@ The MCP server is containerized. The `docker-compose.yml` at the repository root
   network, not published to the host).
 - **`proxy`** — the nginx reverse proxy (`inbound-proxy/`), terminating TLS and forwarding
   `mcp.dataland.com` to `dataland-mcp:8001`. It publishes ports `80` and `443`.
-- **`alloy`**, **`loki`**, **`grafana`** — the logging stack. Grafana is only reachable through the **`admin-proxy`**
+- **`alloy`**, **`loki`**, **`grafana`** — the logging stack; alloy reads the container logs through
+  **`docker-socket-proxy`**, the only service with the docker socket. Grafana is only reachable through the **`admin-proxy`**
   (nginx), which is bound to `127.0.0.1:6789` on the VM, exactly like in Dataland.
 
 ### Starting the stack
@@ -54,7 +55,7 @@ In hosted (streamable-http) mode the server needs the Keycloak OAuth configurati
 | `MCP_OAUTH_CLIENT_SECRET` | _(secret)_ | Confidential Keycloak client secret |
 | `MCP_PUBLIC_BASE_URL` | `https://mcp.dataland.com` | Public URL of this server |
 | `MCP_JWT_SIGNING_KEY` | _(secret, ≥ 32 characters)_ | Signs the tokens handed out to MCP clients and encrypts the stored OAuth state |
-| `MCP_ALLOWED_REDIRECT_URIS` | `https://client.example/callback,http://localhost:*` | Redirect URIs clients may register, comma separated (optional; default: Claude.ai, ChatGPT, `http://localhost:*`, `http://127.0.0.1:*`, see `DEFAULT_ALLOWED_REDIRECT_URIS` in `src/auth.py`) |
+| `MCP_ALLOWED_REDIRECT_URIS` | `https://client.example/callback,http://localhost:*` | Redirect URIs clients may register, comma separated (optional; default: Claude.ai, ChatGPT, VS Code, `http://localhost:*`, `http://127.0.0.1:*`, see `DEFAULT_ALLOWED_REDIRECT_URIS` in `src/auth.py`) |
 | `FASTMCP_HOME` | `/data/fastmcp` | Directory of the encrypted OAuth state; must be persistent (optional) |
 | `DATALAND_BASE_URL` | `https://dataland.com` | Dataland environment whose backend is called (optional; must match the Keycloak of `KEYCLOAK_BASE_URL`) |
 
