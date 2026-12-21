@@ -6,8 +6,8 @@ loki_volume="$1"
 # Move health check scripts and services to their destinations
 sudo mv /tmp/health-check/healthCheck.sh /usr/local/bin/healthCheck.sh
 sudo mv /tmp/health-check/health-check.service /etc/systemd/system/health-check.service
-sudo mv /tmp/health-check/logrotate.service /etc/systemd/system/logrotate.service
-sudo mv /tmp/health-check/logrotate.timer /etc/systemd/system/logrotate.timer
+# Earlier deployments replaced Ubuntu's own logrotate units; restore them (the daily distribution timer suffices)
+sudo rm -f /etc/systemd/system/logrotate.service /etc/systemd/system/logrotate.timer
 
 # Configure environment file and logrotate settings
 echo "LOKI_VOLUME=$loki_volume" | sudo tee "/etc/default/health-check" > /dev/null
@@ -20,12 +20,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable health-check.service
 sudo systemctl enable logrotate.timer
 
-# Ensure the health check log directory exists
-if [ ! -d "$loki_volume/health-check-log" ]; then
-  echo "Creating $loki_volume/health-check-log dir as volume for docker container health check logs"
-  sudo mkdir -p "$loki_volume/health-check-log"
-  sudo chmod a+w "$loki_volume/health-check-log"
-fi
+# The health check log directory: written by the health check service (root), read by alloy (mounted read-only)
+sudo mkdir -p "$loki_volume/health-check-log"
+sudo chown root:root "$loki_volume/health-check-log"
+sudo chmod 755 "$loki_volume/health-check-log"
 
 echo "(Re-)Start Health Check for Docker Containers"
 sudo systemctl restart health-check.service

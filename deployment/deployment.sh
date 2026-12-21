@@ -101,13 +101,10 @@ ssh "$SSH_TARGET" "mkdir -p '${REMOTE_PATH}'"
 scp docker-compose.yml "${SSH_TARGET}:${REMOTE_PATH}/docker-compose.yml"
 rsync -a --mkpath health-check/ "${SSH_TARGET}:/tmp/health-check/"
 scp deployment/configure_container_health_check.sh "${SSH_TARGET}:/tmp/health-check/configure_container_health_check.sh"
-scp deployment/cleanup_legacy_services.sh "${SSH_TARGET}:/tmp/health-check/cleanup_legacy_services.sh"
 
-# Remove the leftovers of the previous (LibreChat / Caddy) setup, then (re)start the stack
-ssh "$SSH_TARGET" "bash /tmp/health-check/cleanup_legacy_services.sh '${REMOTE_PATH}'"
-
-# Directory for the Loki container (incl. the health check log directory read by alloy), owned like in Dataland
-ssh "$SSH_TARGET" "if [ ! -d '${LOKI_VOLUME}' ]; then sudo mkdir -p '${LOKI_VOLUME}' && sudo chmod a+w '${LOKI_VOLUME}'; fi"
+# Data directory of Loki, owned by the user the Loki container runs as (not world-writable)
+LOKI_OWNER="${LOKI_USER:-10001:10001}"
+ssh "$SSH_TARGET" "sudo mkdir -p '${LOKI_VOLUME}' && sudo chown '${LOKI_OWNER}' '${LOKI_VOLUME}' && sudo chmod 750 '${LOKI_VOLUME}'"
 
 if [[ -n "${GHCR_TOKEN:-}" ]]; then
   # The token goes over stdin, never over the command line

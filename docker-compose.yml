@@ -2,7 +2,7 @@
 #
 #   proxy         nginx reverse proxy (TLS via Let's Encrypt, the only service reachable from the internet)
 #   dataland-mcp  the MCP server (streamable-http, per-user Keycloak OAuth)
-#   alloy         collects the docker container logs and ships them to loki
+#   alloy         collects the docker container logs (and the container health check log) and ships them to loki
 #   loki          log storage
 #   admin-proxy   nginx in front of the admin tools (grafana); bound to 127.0.0.1:6789 only, like in Dataland:
 #                 ssh -L 6789:localhost:6789 ubuntu@<host>   ->   http://dataland-admin:6789/grafana
@@ -120,10 +120,12 @@ services:
     expose:
       - "3100"
     healthcheck:
-      test: ["CMD", "/usr/bin/loki", "-config.file=/etc/loki/loki-config.yaml", "-verify-config"]
+      # Ready = ingester joined and accepting writes (the image has no shell; wget comes from a static busybox)
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://localhost:3100/ready"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
     volumes:
       - ${LOKI_VOLUME:?LOKI_VOLUME is not set}:/loki
     networks:
@@ -138,11 +140,12 @@ services:
     expose:
       - "8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Read-only: alloy only lists the containers and reads their logs
+      - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
-      - /var/log:/var/log
-      # Output of the host's container health check service (see health-check/)
-      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log
+      # Output of the host's container health check service (see health-check/); the rest of the host's /var/log
+      # (auth.log, ...) is deliberately not collected
+      - ${LOKI_VOLUME:?LOKI_VOLUME is not set}/health-check-log:/var/log/health-check-log:ro
     depends_on:
       - loki
     networks:
