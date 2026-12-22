@@ -127,6 +127,10 @@ Claude.ai / ChatGPT / coding assistants
   with it, so every tool runs with the permissions of the user. This is a deliberate decision: Dataland offers no
   token exchange for this server. It is not the "token passthrough" the MCP authorization spec forbids, because the
   token the client presents is issued for this server and is never forwarded.
+- **Offline sessions.** The stored Keycloak refresh tokens are offline tokens, valid for up to 30 days without use.
+  They are encrypted with a key derived from `MCP_JWT_SIGNING_KEY`, so the volume alone is worthless; volume and key
+  together would give access to the Dataland accounts of all connected users until the tokens are revoked (Keycloak
+  admin console: Sessions / the user's offline sessions of `dataland-mcp`).
 - **Client registration.** Anyone can register a client (`/register`, dynamic client registration), but only with a
   redirect URI from the allow-list `MCP_ALLOWED_REDIRECT_URIS` (default: Claude.ai, ChatGPT, VS Code
   (`https://vscode.dev/redirect`), `http://localhost:*`, `http://127.0.0.1:*`; see `mcp_server/src/auth.py`).
@@ -245,8 +249,11 @@ the deployment refuses to start otherwise. The Keycloak client `dataland-mcp` of
   re-authenticate once. Pending authorizations and tokens expire on their own; client registrations are kept.
 - The API clients are generated when the image is built. A change of the Dataland API that breaks them is caught by
   the next CI run (which always regenerates them), not at runtime.
-- Keycloak access tokens live 10 minutes. Sessions that last longer rely on the refresh token: the client refreshes
-  its token at the server, which refreshes the Keycloak token behind it.
+- Keycloak access tokens live 10 minutes; the client refreshes its token at the server, which refreshes the Keycloak
+  token behind it. The server asks Keycloak for an **offline session** (`offline_access`), so the connector stays
+  logged in as long as it is used at least every 30 days (`offlineSessionIdleTimeout` of the realm), independent of the
+  browser login: logging out of Dataland does not disconnect it. Users disconnect it in the Keycloak account console
+  (`<Dataland>/keycloak/realms/datalandsecurity/account`, "Applications"), or by removing the connector.
 
 ## Development Setup
 
