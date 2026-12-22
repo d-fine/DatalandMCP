@@ -31,6 +31,8 @@ from typing import NamedTuple
 from urllib.parse import SplitResult, urlsplit
 
 import fastmcp
+import fastmcp.server.auth.oauth_proxy as fastmcp_oauth_proxy
+from authlib.integrations.httpx_client import AsyncOAuth2Client
 from fastmcp.server.auth import OAuthProxy, TokenVerifier
 from fastmcp.server.auth.oauth_proxy import ProxyDCRClient
 from fastmcp.server.auth.providers.jwt import JWTVerifier
@@ -208,6 +210,10 @@ class KeycloakOAuthProxy(OAuthProxy):
                 return str(uri)
         return None
 
+    def _prepare_scopes_for_upstream_refresh(self, scopes: list[str]) -> list[str]:
+        # Refresh without a scope parameter: Keycloak then keeps the scopes of the login (incl. offline_access)
+        return []
+
     def _allowed_redirect_uris(self, client: OAuthClientInformationFull) -> tuple[list[AnyUrl], list[str]]:
         """Splits the redirect URIs of a client into the allowed ones and the (string form of the) others."""
         allowed: list[AnyUrl] = []
@@ -286,6 +292,46 @@ def _oauth_state_store(jwt_signing_key: str) -> AsyncKeyValue:
     )
 
 
+#: Scope requested from Keycloak. offline_access gives the connector its own offline session: its refresh token
+#: stays valid while it is used at least every offlineSessionIdleTimeout (30 days in the Dataland realm), and is
+#: independent of the browser login (a normal session ends after 2 h idle / 10 h, or when the user logs out of
+#: Dataland). All Dataland users have the offline_access role (default role), and the client dataland-mcp allows the
+#: scope, so this needs no Keycloak change. Users revoke it in the Keycloak account console under "Applications".
+KEYCLOAK_SCOPE = "openid offline_access"
+
+#: Lifetime assumed for an upstream refresh token whose lifetime Keycloak does not state. Keycloak answers
+#: "refresh_expires_in": 0 for offline tokens when the realm has no maximum offline session lifespan (as Dataland),
+#: which fastmcp would read as "expired". Matches offlineSessionIdleTimeout of the Dataland realm (30 days). If it is
+#: longer than the realm's value, Keycloak simply rejects the refresh and the user logs in again.
+OFFLINE_REFRESH_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60
+
+
+def normalize_keycloak_token_response(token: dict) -> dict:
+    """Gives a refresh token without a stated lifetime (missing or 0, as Keycloak's offline tokens) the offline
+    session lifetime, so that fastmcp keeps it -- and extends it on every refresh, like Keycloak's idle timeout."""
+    if token.get("refresh_token"):
+        try:
+            lifetime = int(token.get("refresh_expires_in") or 0)
+        except (TypeError, ValueError):
+            lifetime = 0
+        if lifetime <= 0:
+            token["refresh_expires_in"] = OFFLINE_REFRESH_TOKEN_LIFETIME_SECONDS
+    return token
+
+
+class KeycloakOAuth2Client(AsyncOAuth2Client):
+    """The HTTP client fastmcp's OAuth proxy calls Keycloak's token endpoint with, with Keycloak's token responses
+    normalized (normalize_keycloak_token_response) for both the code exchange and the refresh."""
+
+    def parse_response_token(self, resp):
+        return normalize_keycloak_token_response(super().parse_response_token(resp))
+
+
+# fastmcp 2.13 creates its client for the token endpoint from this module attribute (code exchange and refresh) and
+# offers no other way to post-process Keycloak's answers. Pinned to <2.14, test_auth checks that it is still used.
+fastmcp_oauth_proxy.AsyncOAuth2Client = KeycloakOAuth2Client
+
+
 def build_keycloak_auth(token_verifier: TokenVerifier | None = None) -> KeycloakOAuthProxy:
     """Build a FastMCP OAuthProxy backed by Dataland's Keycloak.
 
@@ -344,4 +390,6 @@ def build_keycloak_auth(token_verifier: TokenVerifier | None = None) -> Keycloak
         client_storage=_oauth_state_store(jwt_signing_key),
         # Every new client (client id + redirect URI) has to be confirmed by the user once
         require_authorization_consent=True,
+        # Always ask Keycloak for an offline session (see KEYCLOAK_SCOPE); replaces the scopes a client asks for
+        extra_authorize_params={"scope": KEYCLOAK_SCOPE},
     )

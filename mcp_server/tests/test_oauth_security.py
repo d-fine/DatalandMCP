@@ -5,11 +5,21 @@ These tests go through the real HTTP endpoints of the server; only Keycloak is r
 
 import base64
 import json
+import time
+from urllib.parse import parse_qs, urlsplit
 
+import fastmcp.server.auth.oauth_proxy as fastmcp_oauth_proxy
 import pytest
 from fastmcp.server.auth.providers.jwt import RSAKeyPair
 
-from auth import DEFAULT_ALLOWED_REDIRECT_URIS, RedirectUriPolicy, allowed_redirect_uris_from_env, build_keycloak_auth
+from auth import (
+    DEFAULT_ALLOWED_REDIRECT_URIS,
+    KeycloakOAuth2Client,
+    RedirectUriPolicy,
+    allowed_redirect_uris_from_env,
+    build_keycloak_auth,
+    normalize_keycloak_token_response,
+)
 
 from .oauth_flow import CLAUDE_CALLBACK, INITIALIZE, MCP_HEADERS, PUBLIC_BASE_URL, REALM_URL, hosted_server
 
@@ -328,6 +338,72 @@ def test_session_with_a_keycloak_token_of_another_issuer_is_rejected(keycloak_en
         )
 
     assert response.status_code == 401
+
+
+# --- offline session (long-lived connector login) -------------------------------------------------------------------
+
+
+def test_login_asks_keycloak_for_an_offline_session(keycloak_env):
+    with hosted_server() as server:
+        approved = server.approve(server.open_consent_page())
+
+    assert parse_qs(urlsplit(approved.headers["location"]).query)["scope"] == ["openid offline_access"]
+
+
+def _authorized_client(server, tokens):
+    return {**MCP_HEADERS, "Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.mark.parametrize("stated_lifetime", [0, None], ids=["offline token (0)", "not stated"])
+def test_offline_session_without_stated_lifetime_is_kept_and_refreshed(keycloak_env, stated_lifetime):
+    """Keycloak answers "refresh_expires_in": 0 for offline tokens of the Dataland realm (no maximum lifespan)."""
+    thirty_days = 30 * 24 * 60 * 60
+    with hosted_server(keycloak_over_http=True) as server:
+        tokens = server.log_in(server.keycloak_token(), refresh_expires_in=stated_lifetime)
+        assert tokens.get("refresh_token"), "the connector must get a refresh token"
+        first_refresh_expiry = _claims(tokens["refresh_token"])["exp"]
+
+        refreshed = server.refresh(tokens, server.keycloak_token())
+        assert refreshed.status_code == 200, refreshed.text
+        refreshed_tokens = {**refreshed.json(), "client_id": tokens["client_id"]}
+        again = server.refresh(refreshed_tokens, server.keycloak_token())
+        assert again.status_code == 200, again.text
+        session = server.client.post("/mcp", headers=_authorized_client(server, again.json()), json=INITIALIZE)
+
+    assert first_refresh_expiry >= time.time() + thirty_days - 60
+    # The lifetime is extended on every refresh, like Keycloak's idle timeout
+    assert _claims(again.json()["refresh_token"])["exp"] >= first_refresh_expiry
+    assert session.status_code == 200
+    refreshes = [request for request in server.keycloak_requests if request["grant_type"] == "refresh_token"]
+    assert len(refreshes) == 2
+    # Without a scope parameter Keycloak keeps the scopes of the login, incl. offline_access
+    assert all("scope" not in request for request in refreshes)
+
+
+def test_stated_refresh_lifetime_of_keycloak_is_kept(keycloak_env):
+    with hosted_server(keycloak_over_http=True) as server:
+        tokens = server.log_in(server.keycloak_token(), refresh_expires_in=1800)
+
+    assert _claims(tokens["refresh_token"])["exp"] <= time.time() + 1800 + 5
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ({"refresh_token": "r", "refresh_expires_in": 0}, 30 * 24 * 60 * 60),
+        ({"refresh_token": "r"}, 30 * 24 * 60 * 60),
+        ({"refresh_token": "r", "refresh_expires_in": "not a number"}, 30 * 24 * 60 * 60),
+        ({"refresh_token": "r", "refresh_expires_in": 1800}, 1800),
+        ({"access_token": "a"}, None),
+    ],
+)
+def test_normalization_of_keycloak_token_responses(token, expected):
+    assert normalize_keycloak_token_response(dict(token)).get("refresh_expires_in") == expected
+
+
+def test_fastmcp_uses_the_normalizing_client_for_keycloak():
+    """fastmcp 2.13 creates the client from this module attribute; if that changes, offline sessions break."""
+    assert fastmcp_oauth_proxy.AsyncOAuth2Client is KeycloakOAuth2Client
 
 
 # --- persistence ----------------------------------------------------------------------------------------------------

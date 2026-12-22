@@ -14,13 +14,14 @@ import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, patch
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
+from authlib.integrations.httpx_client._compat import httpx2 as http_lib  # httpx2 if installed, otherwise httpx
 from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
 from starlette.testclient import TestClient
 
-from auth import build_keycloak_auth
+from auth import KeycloakOAuth2Client, build_keycloak_auth
 from server import DatalandMCPServer
 
 REALM_URL = "https://dataland.example/keycloak/realms/datalandsecurity"
@@ -51,8 +52,10 @@ class HostedServer:
     key_pair: RSAKeyPair
     #: What the mocked Keycloak token endpoint returns for the next code exchange
     keycloak_tokens: dict
-    #: The mocked client the proxy uses to call Keycloak's token endpoint
+    #: The mocked client the proxy uses to call Keycloak's token endpoint (unless keycloak_over_http)
     keycloak_client: AsyncMock
+    #: With keycloak_over_http: the form parameters of every request to Keycloak's token endpoint
+    keycloak_requests: list[dict]
 
     def keycloak_token(self, subject: str = "alice", **kwargs) -> str:
         """A Keycloak access token as the realm would issue it."""
@@ -131,9 +134,10 @@ class HostedServer:
         redirect_uri: str = CLAUDE_CALLBACK,
         *other_redirect_uris: str,
         client_id: str | None = None,
+        refresh_expires_in: int | None = 1800,
     ) -> dict:
         """Runs registration (unless client_id is given), authorization, consent, the Keycloak callback and the token
-        exchange.
+        exchange. Keycloak answers with the given refresh_expires_in (None: not stated; 0: as for offline tokens).
 
         Returns the token response the MCP connector receives (plus its client_id).
         """
@@ -154,10 +158,12 @@ class HostedServer:
                 "access_token": keycloak_access_token,
                 "refresh_token": "keycloak-refresh-token",
                 "expires_in": 300,
-                "refresh_expires_in": 1800,
+                "refresh_expires_in": refresh_expires_in,
                 "token_type": "Bearer",
             }
         )
+        if refresh_expires_in is None:
+            del self.keycloak_tokens["refresh_expires_in"]
         callback = self.client.get(
             "/auth/callback", params={"code": "keycloak-code", "state": keycloak_state}, follow_redirects=False
         )
@@ -227,10 +233,14 @@ def _hidden_input(html: str, name: str) -> str:
 
 
 @contextmanager
-def hosted_server(key_pair: RSAKeyPair | None = None, **server_kwargs) -> Iterator[HostedServer]:
+def hosted_server(
+    key_pair: RSAKeyPair | None = None, keycloak_over_http: bool = False, **server_kwargs
+) -> Iterator[HostedServer]:
     """The hosted server (requires the keycloak_env fixture), with Keycloak replaced by a local key pair.
 
-    Pass the key pair of a previous instance to simulate a restart of the same deployment.
+    Pass the key pair of a previous instance to simulate a restart of the same deployment. With keycloak_over_http, the
+    proxy uses its real HTTP client for Keycloak's token endpoint (KeycloakOAuth2Client, incl. parsing the answers),
+    which talks to a simulated token endpoint instead of the network.
     """
     key_pair = key_pair or RSAKeyPair.generate()
     keycloak_tokens: dict = {}
@@ -240,9 +250,20 @@ def hosted_server(key_pair: RSAKeyPair | None = None, **server_kwargs) -> Iterat
     fake_keycloak_client = AsyncMock()
     fake_keycloak_client.fetch_token.side_effect = lambda **_: dict(keycloak_tokens)
     fake_keycloak_client.refresh_token.side_effect = lambda *_, **__: dict(keycloak_tokens)
+    keycloak_requests: list[dict] = []
+
+    def token_endpoint(request):
+        keycloak_requests.append({"url": str(request.url), **dict(parse_qsl(request.content.decode()))})
+        return http_lib.Response(200, json=dict(keycloak_tokens))
+
+    if keycloak_over_http:
+        transport = http_lib.MockTransport(token_endpoint)
+        client_factory = lambda **kwargs: KeycloakOAuth2Client(**kwargs, transport=transport)  # noqa: E731
+    else:
+        client_factory = MagicMock(return_value=fake_keycloak_client)
     # The only replaced part of the flow: the HTTP client the proxy calls Keycloak's token endpoint with
     with (
-        patch("fastmcp.server.auth.oauth_proxy.AsyncOAuth2Client", return_value=fake_keycloak_client),
+        patch("fastmcp.server.auth.oauth_proxy.AsyncOAuth2Client", client_factory),
         TestClient(mcp_server.app.http_app(transport="streamable-http"), base_url=PUBLIC_BASE_URL) as client,
     ):
         yield HostedServer(
@@ -250,4 +271,5 @@ def hosted_server(key_pair: RSAKeyPair | None = None, **server_kwargs) -> Iterat
             key_pair=key_pair,
             keycloak_tokens=keycloak_tokens,
             keycloak_client=fake_keycloak_client,
+            keycloak_requests=keycloak_requests,
         )
